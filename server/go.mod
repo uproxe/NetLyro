@@ -3,7 +3,7 @@ module github.com/uproxe/NetLyro/server
 go 1.26.0
 
 require (
-	github.com/gorilla/websocket v1.5.3
+	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/pion/logging v0.2.4
 	github.com/pion/turn/v5 v5.1.3
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
