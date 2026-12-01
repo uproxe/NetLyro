@@ -89,6 +89,49 @@ jobs:
           path: dist/*
           retention-days: 14
 
+  windows:
+    name: Windows Server — тесты и служба
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: false
+      - name: Тесты на Windows
+        run: go test -count=1 -timeout 15m ./...
+      - name: Сборка
+        run: go build -trimpath -o netlyro-server.exe ./cmd/netlyro-server
+      - name: Мастер настройки, служба Windows, запрос к серверу
+        env:
+          NETLYRO_ADMIN_PASSWORD: очень-длинный-пароль-администратора
+        run: |
+          .\netlyro-server.exe setup -yes -host 127.0.0.1 -listen 127.0.0.1:8443 -tls self -registration invite -admin admin -turn builtin -turn-public-ip 127.0.0.1
+          if ($LASTEXITCODE -ne 0) { throw "мастер настройки завершился с ошибкой" }
+          $exe = (Resolve-Path .\netlyro-server.exe).Path
+          New-Service -Name NetLyro -BinaryPathName "`"$exe`"" -StartupType Automatic -DisplayName "NetLyro" | Out-Null
+          Start-Service NetLyro
+          Start-Sleep -Seconds 5
+          $svc = Get-Service NetLyro
+          "Служба: $($svc.Status)"
+          if ($svc.Status -ne 'Running') { throw "служба не запустилась" }
+          $r = Invoke-RestMethod -Uri https://127.0.0.1:8443/api/v1/info -SkipCertificateCheck
+          $r | ConvertTo-Json
+          if ($r.registration -ne 'invite' -or $r.proto -ne 1) { throw "неверный ответ сервера" }
+          .\netlyro-server.exe invite
+          .\netlyro-server.exe info
+          Stop-Service NetLyro
+          Start-Sleep -Seconds 2
+          "После остановки: $((Get-Service NetLyro).Status)"
+          if ((Get-Service NetLyro).Status -ne 'Stopped') { throw "служба не остановилась" }
+
   load:
     name: Замеры ресурсов (512 МБ, 35% ядра)
     needs: test
