@@ -29,7 +29,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
-          go-version-file: server/go.mod
+          # последний выпуск Go 1.26: в нём исправления безопасности стандартной библиотеки
+          go-version: '1.26.x'
+          check-latest: true
           cache: false
       - name: Зависимости
         run: |
@@ -65,7 +67,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
-          go-version-file: server/go.mod
+          # последний выпуск Go 1.26: в нём исправления безопасности стандартной библиотеки
+          go-version: '1.26.x'
+          check-latest: true
           cache: false
       - name: Сборка
         env:
@@ -97,7 +101,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
-          go-version-file: server/go.mod
+          # последний выпуск Go 1.26: в нём исправления безопасности стандартной библиотеки
+          go-version: '1.26.x'
+          check-latest: true
           cache: false
       - name: Сборка сервера и нагрузочного инструмента
         run: |
