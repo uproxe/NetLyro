@@ -450,9 +450,9 @@ func TestInviteRace(t *testing.T) {
 func TestUserLimit(t *testing.T) {
 	e := newEnv(t, RegOpen)
 	_ = e.s.store.SetSetting(SetMaxUsers, "2")
-	e.mustRegister(newUser("u1"))
-	e.mustRegister(newUser("u2"))
-	if st, m := e.register(newUser("u3"), ""); st != 403 || m["error"] != ErrCodeLimit {
+	e.mustRegister(newUser("user1"))
+	e.mustRegister(newUser("user2"))
+	if st, m := e.register(newUser("user3"), ""); st != 403 || m["error"] != ErrCodeLimit {
 		t.Fatalf("сверх предела: %d %v", st, m)
 	}
 }
