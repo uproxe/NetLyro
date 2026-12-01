@@ -1,0 +1,211 @@
+# Сервер NetLyro: тесты, проверка зависимостей на уязвимости, сборка под Linux и Windows Server,
+# замер потребления ресурсов в условиях слабого VPS (512 МБ памяти, 35% одного ядра).
+name: Сервер
+run-name: Сервер — ${{ github.ref_name }}
+
+on:
+  push:
+    branches: [main, dev]
+    paths: ['server/**', 'VERSION', '.github/workflows/server.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: server
+
+jobs:
+  test:
+    name: Тесты и проверка зависимостей
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Зависимости
+        run: |
+          if [ ! -f go.sum ]; then
+            echo "go.sum ещё нет — разрешаю зависимости"
+            go get modernc.org/sqlite@latest
+            go mod tidy
+          fi
+          go mod verify
+          echo "----- go.mod -----"; cat go.mod
+          echo "----- go.sum -----"; cat go.sum
+          echo "----- конец -----"
+      - name: Проверка кода
+        run: |
+          test -z "$(gofmt -l .)" || { echo "::error::Не отформатировано: $(gofmt -l .)"; exit 1; }
+          go vet ./...
+      - name: Тесты (с детектором гонок)
+        run: go test -race -count=1 -timeout 15m ./...
+      - name: Известные уязвимости в зависимостях
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  build:
+    name: Сборка ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: test
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Сборка
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          [ -f go.sum ] || { go get modernc.org/sqlite@latest; go mod tidy; }
+          VER="$(tr -d ' \r\n' < ../VERSION)"
+          EXT=""; [ "$GOOS" = windows ] && EXT=".exe"
+          OUT="../dist/netlyro-server-$VER-$GOOS-$GOARCH$EXT"
+          go build -trimpath -ldflags "-s -w -X github.com/uproxe/NetLyro/server/internal/server.Version=$VER" -o "$OUT" ./cmd/netlyro-server
+          ls -l ../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netlyro-server-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          retention-days: 14
+
+  load:
+    name: Замеры ресурсов (512 МБ, 35% ядра)
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NETLYRO_ADMIN_PASSWORD: очень-длинный-пароль-администратора
+      NL: /tmp/nl
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Сборка сервера и нагрузочного инструмента
+        run: |
+          [ -f go.sum ] || { go get modernc.org/sqlite@latest; go mod tidy; }
+          mkdir -p $NL
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/uproxe/NetLyro/server/internal/server.Version=$(tr -d ' \r\n' < ../VERSION)" -o $NL/netlyro-server ./cmd/netlyro-server
+          go build -o $NL/netlyro-loadtest ./cmd/netlyro-loadtest
+          ls -l $NL
+          nproc; grep -m1 'model name' /proc/cpuinfo; free -m
+      - name: Установка Coturn
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq coturn >/dev/null
+          sudo systemctl stop coturn || true
+          turnserver --version 2>/dev/null | head -1 || dpkg -s coturn | grep Version
+
+      - name: Сервер со встроенным TURN — мастер настройки и запуск
+        run: |
+          sudo -E $NL/netlyro-server setup -data $NL/a -yes -host 127.0.0.1 -listen 127.0.0.1:8443 -tls self \
+            -registration open -admin admin -turn builtin -turn-public-ip 127.0.0.1 -turn-allow-private
+          sudo systemd-run --unit=netlyro -p CPUQuota=35% -p MemoryMax=512M -p Restart=always -p RestartSec=1 \
+            -E GOMEMLIMIT=64MiB $NL/netlyro-server -data $NL/a
+          sleep 3
+          systemctl is-active netlyro
+          ls -l $NL/netlyro-server
+      - name: Замер — сервер (ожидание, 5 пользователей, 2 устройства, сигнализация, панель, перезапуск)
+        run: |
+          sudo $NL/netlyro-loadtest -scenario signal -server https://127.0.0.1:8443 \
+            -pid-cmd "systemctl show -p MainPID --value netlyro" -label "Сервер-координатор" \
+            -admin admin -admin-pass "$NETLYRO_ADMIN_PASSWORD" -restart-cmd "systemctl kill -s TERM netlyro" \
+            -phase 30 -out $NL/signal.json
+      - name: Замер — встроенный TURN (звонки, ступени скорости, 1 ГБ)
+        run: |
+          sudo $NL/netlyro-loadtest -scenario turn -server https://127.0.0.1:8443 \
+            -pid-cmd "systemctl show -p MainPID --value netlyro" -label "Встроенный TURN (внутри netlyro-server)" \
+            -phase 30 -out $NL/turn-builtin.json
+      - name: Остановка сервера и проверка журнала на секреты
+        run: |
+          sudo systemctl stop netlyro
+          sudo journalctl -u netlyro --no-pager > $NL/server.log
+          tail -15 $NL/server.log
+          if grep -F "$NETLYRO_ADMIN_PASSWORD" $NL/server.log; then echo "::error::Пароль в журнале"; exit 1; fi
+          SECRET=$(sudo python3 -c "import json;print(json.load(open('$NL/a/config.json'))['turn']['secret'])")
+          if grep -F "$SECRET" $NL/server.log; then echo "::error::Секрет TURN в журнале"; exit 1; fi
+          echo "в журнале нет пароля администратора и секрета TURN"
+
+      - name: Coturn — настройка и запуск
+        run: |
+          sudo -E $NL/netlyro-server setup -data $NL/b -yes -host 127.0.0.1 -listen 127.0.0.1:8444 -tls self \
+            -registration open -admin admin -turn external -turn-host 127.0.0.1
+          SECRET=$(sudo python3 -c "import json;print(json.load(open('$NL/b/config.json'))['turn']['secret'])")
+          # для испытания на одной машине: адреса 127.0.0.1 и разрешение ретрансляции на loopback;
+          # в рабочей конфигурации (netlyro-server setup) ретрансляция во внутренние сети запрещена
+          cat > /tmp/turnserver.conf <<EOF
+          listening-ip=127.0.0.1
+          relay-ip=127.0.0.1
+          listening-port=3478
+          fingerprint
+          use-auth-secret
+          static-auth-secret=$SECRET
+          realm=netlyro
+          min-port=49160
+          max-port=49199
+          user-quota=4
+          total-quota=60
+          no-multicast-peers
+          allow-loopback-peers
+          no-cli
+          no-tls
+          no-dtls
+          log-file=$NL/coturn.log
+          simple-log
+          EOF
+          sudo systemd-run --unit=nl-coturn -p CPUQuota=35% -p MemoryMax=512M turnserver -c /tmp/turnserver.conf
+          sudo systemd-run --unit=netlyro-b -E GOMEMLIMIT=64MiB $NL/netlyro-server -data $NL/b
+          sleep 3
+          systemctl is-active nl-coturn netlyro-b
+          sudo $NL/netlyro-server check -data $NL/b | grep TURN
+      - name: Замер — Coturn (звонки, ступени скорости, 1 ГБ)
+        run: |
+          sudo $NL/netlyro-loadtest -scenario turn -server https://127.0.0.1:8444 \
+            -pid-cmd "systemctl show -p MainPID --value nl-coturn" -label "Coturn" -phase 30 -out $NL/turn-coturn.json
+
+      - name: Итоги замеров
+        if: always()
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os
+          print("## Замеры ресурсов: 512 МБ памяти, 35% одного ядра раннера\n")
+          for f, title in [("signal.json","Сервер-координатор"),("turn-builtin.json","Встроенный TURN"),("turn-coturn.json","Coturn")]:
+              p = os.path.join(os.environ["NL"], f)
+              if not os.path.exists(p):
+                  print(f"### {title}\nнет данных\n"); continue
+              r = json.load(open(p))
+              print(f"### {r['label']}\n")
+              print("| Фаза | сек | CPU ср, % | CPU макс, % | RSS ср, МБ | RSS макс, МБ | запись на диск, КБ | прочее |")
+              print("|---|---|---|---|---|---|---|---|")
+              for ph in r["phases"]:
+                  extra = ", ".join(f"{k}={v}" for k, v in sorted((ph.get("extra") or {}).items()))
+                  print(f"| {ph['name']} | {ph['seconds']:.0f} | {ph['cpu_avg_pct']:.1f} | {ph['cpu_max_pct']:.1f} | {ph['rss_avg_mb']:.1f} | {ph['rss_max_mb']:.1f} | {ph['disk_write_kb']:.0f} | {extra} |")
+              print()
+          PY
+          echo "RESULTS-JSON-BEGIN"; cat $NL/*.json 2>/dev/null; echo "RESULTS-JSON-END"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zamery-resursov
+          path: |
+            /tmp/nl/*.json
+            /tmp/nl/*.log
+          retention-days: 30
