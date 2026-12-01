@@ -880,6 +880,7 @@ func runTURN(rep *report) error {
 		for _, r := range relays {
 			r.close()
 		}
+		time.Sleep(2 * time.Second) // TURN освобождает выделения
 		extra["пакетов"] = strconv.FormatInt(sent, 10)
 		extra["потери_%"] = fmt.Sprintf("%.2f", float64(sent-recv)/float64(max64(sent, 1))*100)
 		return nil
@@ -899,6 +900,7 @@ func runTURN(rep *report) error {
 			if err != nil {
 				return err
 			}
+			defer time.Sleep(2 * time.Second) // TURN освобождает выделения (выполнится последним)
 			defer a.close()
 			defer b.close()
 			st := &flowStats{}

@@ -10,7 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -29,6 +32,24 @@ const (
 
 var hashSem = make(chan struct{}, 2)
 
+var (
+	freeMu    sync.Mutex
+	freeTimer *time.Timer
+)
+
+// releaseMemorySoon: каждое вычисление Argon2id занимает 19 МиБ, и среда выполнения Go держит
+// эту память про запас ещё несколько минут. Через 2 секунды после последнего вычисления она
+// возвращается системе — на VPS с 512 МБ это десятки мегабайт. Цена — одна сборка мусора на серию входов.
+func releaseMemorySoon() {
+	freeMu.Lock()
+	defer freeMu.Unlock()
+	if freeTimer != nil {
+		freeTimer.Reset(2 * time.Second)
+		return
+	}
+	freeTimer = time.AfterFunc(2*time.Second, debug.FreeOSMemory)
+}
+
 // HashPassword возвращает хеш в формате PHC: $argon2id$v=19$m=19456,t=2,p=1$<соль>$<хеш>.
 func HashPassword(password string) (string, error) {
 	salt := make([]byte, argonSaltLen)
@@ -38,6 +59,7 @@ func HashPassword(password string) (string, error) {
 	hashSem <- struct{}{}
 	key := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	<-hashSem
+	releaseMemorySoon()
 	enc := base64.RawStdEncoding
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime, argonThreads,
 		enc.EncodeToString(salt), enc.EncodeToString(key)), nil
@@ -73,6 +95,7 @@ func CheckPassword(password, encoded string) bool {
 	hashSem <- struct{}{}
 	got := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(want)))
 	<-hashSem
+	releaseMemorySoon()
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 

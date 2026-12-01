@@ -156,7 +156,8 @@ jobs:
             -registration open -admin admin -turn external -turn-host 127.0.0.1
           SECRET=$(sudo python3 -c "import json;print(json.load(open('$NL/b/config.json'))['turn']['secret'])")
           # для испытания на одной машине: адреса 127.0.0.1 и разрешение ретрансляции на loopback;
-          # в рабочей конфигурации (netlyro-server setup) ретрансляция во внутренние сети запрещена
+          # все потоки испытания идут от одного аккаунта, поэтому предел выделений на пользователя выше.
+          # В рабочей конфигурации (netlyro-server setup) — user-quota=4 и запрет ретрансляции во внутренние сети
           cat > /tmp/turnserver.conf <<EOF
           listening-ip=127.0.0.1
           relay-ip=127.0.0.1
@@ -167,7 +168,7 @@ jobs:
           realm=netlyro
           min-port=49160
           max-port=49199
-          user-quota=4
+          user-quota=16
           total-quota=60
           no-multicast-peers
           allow-loopback-peers
