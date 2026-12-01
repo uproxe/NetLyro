@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- вариант для 16–32 px: линии и узлы толще, чтобы не терялись -->
+  <rect width="256" height="256" rx="56" fill="#0B1220"/>
+  <path d="M 92 52 H 164 A 40 40 0 0 1 204 92 V 128 A 40 40 0 0 1 164 168 H 128 L 80 204 L 98 168 H 92 A 40 40 0 0 1 52 128 V 92 A 40 40 0 0 1 92 52 Z"
+        stroke="#38BDF8" stroke-width="20" stroke-linejoin="round" fill="none"/>
+  <path d="M 100 110 H 156" stroke="#38BDF8" stroke-width="18" stroke-linecap="round" fill="none"/>
+  <g fill="#38BDF8">
+    <circle cx="100" cy="110" r="20"/>
+    <circle cx="156" cy="110" r="20"/>
+  </g>
+</svg>

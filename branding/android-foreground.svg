@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <!-- передний слой адаптивного значка Android: тот же рисунок в безопасной зоне 66×66 -->
+  <g transform="translate(21 21) scale(0.2578125)">
+    <path d="M 90 56 H 166 A 38 38 0 0 1 204 94 V 128 A 38 38 0 0 1 166 166 H 124 L 82 198 L 96 166 H 90 A 38 38 0 0 1 52 128 V 94 A 38 38 0 0 1 90 56 Z"
+          stroke="#38BDF8" stroke-width="13" stroke-linejoin="round" fill="none"/>
+    <path d="M 100 111 H 156" stroke="#38BDF8" stroke-width="13" stroke-linecap="round" fill="none"/>
+    <g fill="#38BDF8"><circle cx="100" cy="111" r="15"/><circle cx="156" cy="111" r="15"/></g>
+  </g>
+</svg>
