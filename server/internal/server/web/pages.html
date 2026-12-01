@@ -1,0 +1,128 @@
+{{define "head"}}<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} — {{.Server}}</title><link rel="icon" href="/admin/static/icon.svg"><link rel="stylesheet" href="/admin/static/admin.css">
+<meta name="referrer" content="no-referrer"></head><body>
+{{if .Admin}}<header><a class="brand" href="/admin/"><img src="/admin/static/icon.svg" alt="" width="28" height="28">{{.Server}}</a>
+<nav><a href="/admin/" {{if eq .Nav "dash"}}class="on"{{end}}>Состояние</a><a href="/admin/users" {{if eq .Nav "users"}}class="on"{{end}}>Пользователи</a><a href="/admin/invites" {{if eq .Nav "invites"}}class="on"{{end}}>Приглашения</a><a href="/admin/connections" {{if eq .Nav "conns"}}class="on"{{end}}>Подключения</a><a href="/admin/settings" {{if eq .Nav "settings"}}class="on"{{end}}>Настройки</a></nav>
+<form method="post" action="/admin/logout" class="logout"><input type="hidden" name="csrf" value="{{.CSRF}}"><button class="link">Выйти ({{.Admin.Login}})</button></form></header>{{end}}
+<main>{{if .Flash}}<p class="flash">{{.Flash}}</p>{{end}}{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+{{end}}
+
+{{define "foot"}}</main><footer>NetLyro · панель не видит переписку, файлы и звонки — их нет на сервере</footer></body></html>{{end}}
+
+{{define "login"}}{{template "head" .}}
+<div class="login card"><img src="/admin/static/icon.svg" alt="" width="64" height="64"><h1>{{.Server}}</h1><p class="muted">Панель администратора</p>
+<form method="post" action="/admin/login" autocomplete="off">
+<label>Логин<input name="login" required maxlength="64" autofocus></label>
+<label>Пароль<input name="password" type="password" required maxlength="256"></label>
+<label>Код из приложения <span class="muted">(если включён двухфакторный вход)</span><input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]*"></label>
+<button>Войти</button></form></div>
+{{template "foot" .}}{{end}}
+
+{{define "dashboard"}}{{template "head" .}}{{with .Data}}
+<h1>Состояние сервера <a class="small" href="/admin/">обновить</a></h1>
+<div class="grid">
+<section class="card"><h2>Сервер</h2><dl>
+<dt>Версия</dt><dd>{{.Version}} ({{.OS}})</dd><dt>Работает</dt><dd>{{.Uptime}}</dd>
+<dt>Регистрация</dt><dd>{{if eq .RegMode "open"}}открытая{{else}}по приглашениям{{end}}</dd>
+<dt>HTTPS</dt><dd>{{if eq .TLSMode "acme"}}Let's Encrypt{{else if eq .TLSMode "files"}}свой сертификат{{else}}самоподписанный{{end}}, до {{.CertExpiry}}{{if .CertWarn}} <span class="bad">— скоро истекает</span>{{end}}</dd>
+<dt>TURN</dt><dd><span class="{{if .TURNOk}}good{{else}}bad{{end}}">{{.TURNStatus}}</span>{{if eq .TURNMode "builtin"}}, выделений: {{.TURNAllocs}}{{end}}</dd>
+</dl></section>
+<section class="card"><h2>Нагрузка</h2><dl>
+<dt>Процессор (служба)</dt><dd>{{if .Sys.CPUMeasured}}{{pct .Sys.CPUPercent}} % ядра за минуту{{else}}замер через минуту после запуска{{end}}</dd>
+<dt>Память службы</dt><dd>{{bytes .Sys.ProcRSS}} (куча Go {{bytes .Sys.GoHeap}})</dd>
+<dt>Память системы</dt><dd>{{if .Sys.MemTotal}}доступно {{bytes .Sys.MemAvail}} из {{bytes .Sys.MemTotal}}{{else}}нет сведений{{end}}</dd>
+<dt>Диск</dt><dd>{{if .Sys.DiskTotal}}свободно {{bytes .Sys.DiskFree}} из {{bytes .Sys.DiskTotal}}{{else}}нет сведений{{end}}</dd>
+<dt>База</dt><dd>{{bytes .DBSize}}</dd>
+</dl></section>
+<section class="card"><h2>Пользователи и сигнализация</h2><dl>
+<dt>Аккаунтов</dt><dd>{{.Users}} из {{.MaxUsers}}, устройств {{.Devices}}</dd>
+<dt>В сети</dt><dd>{{.OnlineUsers}} польз., {{.OnlineDevices}} устр. (соединений {{.Conns}})</dd>
+<dt>Сигнализация</dt><dd>{{.SignalsMin}} сообщ. за минуту, всего {{.SignalsTotal}}</dd>
+<dt>Запросы устройств</dt><dd>{{.PendingLinks}}</dd>
+</dl></section>
+</div>{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "users"}}{{template "head" .}}{{with .Data}}
+<h1>Пользователи <span class="muted">{{len .Users}} из {{.Max}}</span></h1>
+{{if .Users}}<table><tr><th>Логин</th><th>Идентификатор</th><th>Устройств</th><th>Создан</th><th>Состояние</th></tr>
+{{range .Users}}<tr><td><a href="/admin/users/{{.ID}}">{{.Login}}</a></td><td class="mono">{{pid .PublicID}}</td><td>{{.Devices}}</td><td>{{ts .CreatedAt}}</td>
+<td>{{if .Blocked}}<span class="bad">заблокирован</span>{{else if .ResetPending}}<span class="warn">сброшен, ждёт новое устройство</span>{{else if index $.Data.Online .ID}}<span class="good">в сети</span>{{else}}не в сети{{end}}</td></tr>{{end}}</table>
+{{else}}<p class="muted">Пользователей пока нет. Создайте приглашение или откройте регистрацию в настройках.</p>{{end}}{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "user"}}{{template "head" .}}{{$csrf := .CSRF}}{{with .Data}}{{$u := .User}}
+<p><a href="/admin/users">← все пользователи</a></p>
+<h1>{{$u.Login}} <span class="mono muted">{{pid $u.PublicID}}</span></h1>
+<p>{{if $u.Blocked}}<span class="bad">Заблокирован.</span>{{end}} {{if $u.ResetPending}}<span class="warn">Аккаунт сброшен: следующее устройство, вошедшее с временным паролем, станет первым. Собеседники увидят смену ключа.</span>{{end}} Создан {{ts $u.CreatedAt}}.</p>
+<section class="card"><h2>Устройства</h2>
+{{if .Devices}}<table><tr><th>Имя</th><th>Система</th><th>Добавлено</th><th>Последнее подключение</th><th></th></tr>
+{{range .Devices}}<tr><td>{{.Name}}{{if index $.Data.Online .ID}} <span class="good">● в сети</span>{{end}}</td><td>{{.Platform}}</td><td>{{ts .CreatedAt}}</td><td>{{ts .LastSeen}}</td>
+<td><form method="post"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="action" value="device"><input type="hidden" name="device" value="{{.ID}}"><button class="danger small">Удалить</button></form></td></tr>{{end}}</table>
+<p class="muted">Удалённое администратором устройство теряет доступ сразу; владелец должен переподписать список устройств на другом своём устройстве.</p>
+{{else}}<p class="muted">Устройств нет.</p>{{end}}</section>
+<section class="card"><h2>Действия</h2><div class="actions">
+<form method="post"><input type="hidden" name="csrf" value="{{$csrf}}">{{if $u.Blocked}}<input type="hidden" name="action" value="unblock"><button>Разблокировать</button>{{else}}<input type="hidden" name="action" value="block"><button>Заблокировать</button>{{end}}</form>
+<form method="post"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="action" value="reset"><button>Сбросить аккаунт</button>
+<p class="muted">Если пользователь потерял все устройства. Будет выдан временный пароль, все устройства удалятся. Старую переписку это не раскрывает — её на сервере нет.</p></form>
+<form method="post"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="action" value="delete"><label>Удалить аккаунт: введите логин<input name="confirm" maxlength="32" autocomplete="off"></label><button class="danger">Удалить навсегда</button></form>
+</div></section>{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "invites"}}{{template "head" .}}{{$csrf := .CSRF}}{{with .Data}}
+<h1>Приглашения</h1>
+{{if ne .Mode "invite"}}<p class="warn">Сейчас включена открытая регистрация — приглашения не обязательны. Режим меняется в настройках.</p>{{end}}
+{{if .Link}}<section class="card new"><h2>Новое приглашение</h2><img class="qr" src="{{.QR}}" alt="QR-код приглашения" width="320" height="320">
+<p>Ссылка действует {{.Hours}} ч и только один раз. <b>Показывается один раз</b> — на сервере хранится только её хеш.</p>
+<input class="mono wide" readonly value="{{.Link}}"></section>{{end}}
+<section class="card"><h2>Создать</h2><form method="post" action="/admin/invites" class="row"><input type="hidden" name="csrf" value="{{$csrf}}">
+<label>Срок, часов<input name="hours" type="number" min="1" max="168" value="{{.TTL}}"></label>
+<label>Заметка (для себя)<input name="note" maxlength="100" placeholder="например, «для мамы»"></label><button>Создать приглашение</button></form></section>
+{{if .Invites}}<section class="card"><h2>За 30 дней</h2><table><tr><th>Создано</th><th>Заметка</th><th>Состояние</th><th></th></tr>
+{{range .Invites}}<tr><td>{{ts .CreatedAt}}</td><td>{{.Note}}</td><td>{{if .UsedAt}}использовано {{ts .UsedAt}} ({{.UsedBy}}){{else if .Revoked}}отозвано{{else if lt .ExpiresAt $.Data.Now}}истекло{{else}}<span class="good">действует до {{ts .ExpiresAt}}</span>{{end}}</td>
+<td>{{if and (not .UsedAt) (not .Revoked) (gt .ExpiresAt $.Data.Now)}}<form method="post" action="/admin/invites/revoke"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="id" value="{{.ID}}"><button class="danger small">Отозвать</button></form>{{end}}</td></tr>{{end}}</table></section>{{end}}{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "connections"}}{{template "head" .}}{{with .Data}}
+<h1>Подключения <a class="small" href="/admin/connections">обновить</a></h1>
+<p>В сети {{.Users}} польз. на {{.Devices}} устр.; всего соединений {{.All}}; запросов на добавление устройств {{.Pending}}; сигнализация {{.SignalsMin}} сообщ./мин; выделений TURN (встроенный) {{.TURNAllocs}}.</p>
+{{if .Conns}}<table><tr><th>Пользователь</th><th>Устройство</th><th>Система</th><th>IP</th><th>Подключено</th></tr>
+{{range .Conns}}<tr><td>{{.Login}} <span class="mono muted">{{pid .PublicID}}</span></td><td>{{.Device}}</td><td>{{.Platform}}</td><td class="mono">{{.IP}}</td><td>{{since .Since}} назад</td></tr>{{end}}</table>
+<p class="muted">Адреса видны только сейчас и нигде не сохраняются.</p>{{else}}<p class="muted">Никого нет в сети.</p>{{end}}{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "settings"}}{{template "head" .}}{{$csrf := .CSRF}}{{$admin := .Admin}}{{with .Data}}
+<h1>Настройки</h1>
+<section class="card"><h2>Регистрация</h2><form method="post" action="/admin/settings"><input type="hidden" name="csrf" value="{{$csrf}}">
+<label><input type="radio" name="reg_mode" value="invite" {{if eq .Mode "invite"}}checked{{end}}> По приглашениям — аккаунт можно создать только по одноразовой ссылке или QR-коду</label>
+<label><input type="radio" name="reg_mode" value="open" {{if eq .Mode "open"}}checked{{end}}> Открытая — любой, кто знает адрес сервера</label>
+<div class="row"><label>Предел аккаунтов<input name="max_users" type="number" min="1" max="1000" value="{{.Max}}"></label>
+<label>Срок приглашения по умолчанию, часов<input name="invite_ttl" type="number" min="1" max="168" value="{{.TTL}}"></label>
+<label>Название сервера<input name="name" maxlength="40" value="{{.Name}}"></label></div><button>Сохранить</button></form>
+<p class="muted">Ссылка на сервер для открытой регистрации: <span class="mono">{{.ServerLink}}</span>{{if .FP}}<br>Отпечаток сертификата: <span class="mono">{{.FP}}</span>{{end}}</p></section>
+<section class="card"><h2>STUN и TURN</h2><form method="post" action="/admin/settings/turn"><input type="hidden" name="csrf" value="{{$csrf}}">
+<label><input type="radio" name="turn_mode" value="builtin" {{if eq .Cfg.TURN.Mode "builtin"}}checked{{end}}> Встроенный TURN</label>
+<label><input type="radio" name="turn_mode" value="external" {{if eq .Cfg.TURN.Mode "external"}}checked{{end}}> Отдельный TURN (Coturn) — на этом или другом сервере</label>
+<label><input type="radio" name="turn_mode" value="off" {{if eq .Cfg.TURN.Mode "off"}}checked{{end}}> Выключен — в части сетей соединение не установится</label>
+<div class="row"><label>Адрес TURN<input name="turn_host" maxlength="253" value="{{.Cfg.TURN.Host}}" placeholder="{{.TURNHost}}"></label>
+<label>Порт<input name="turn_port" type="number" min="1" max="65535" value="{{.Cfg.TURN.Port}}"></label>
+<label>Новый общий секрет <span class="muted">(пусто — не менять)</span><input name="turn_secret" type="password" maxlength="200" autocomplete="new-password"></label></div>
+<button>Сохранить</button></form>
+<p class="muted">Для Coturn общий секрет — это <span class="mono">static-auth-secret</span> в turnserver.conf при включённом <span class="mono">use-auth-secret</span>.</p></section>
+<section class="card"><h2>Пароль администратора</h2><form method="post" action="/admin/password" class="row"><input type="hidden" name="csrf" value="{{$csrf}}">
+<label>Текущий<input name="old" type="password" required autocomplete="current-password"></label>
+<label>Новый (от 12 символов)<input name="new" type="password" required minlength="12" autocomplete="new-password"></label>
+<label>Ещё раз<input name="new2" type="password" required minlength="12" autocomplete="new-password"></label><button>Сменить</button></form></section>
+<section class="card"><h2>Двухфакторный вход</h2>{{if $admin.TOTPSecret}}<p class="good">Включён.</p>
+<form method="post" action="/admin/2fa/disable" class="row"><input type="hidden" name="csrf" value="{{$csrf}}"><label>Пароль для отключения<input name="password" type="password" required></label><button class="danger">Выключить</button></form>
+{{else}}<p>Выключен. Включите: при входе понадобится код из приложения-аутентификатора (Aegis, FreeOTP и т. п.).</p>
+<form method="post" action="/admin/2fa/setup"><input type="hidden" name="csrf" value="{{$csrf}}"><button>Включить</button></form>{{end}}</section>{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "totp"}}{{template "head" .}}{{$csrf := .CSRF}}{{with .Data}}
+<h1>Двухфакторный вход</h1><section class="card"><p>Отсканируйте QR-код приложением-аутентификатором или введите ключ вручную, затем введите код из приложения.</p>
+<img class="qr" src="{{.QR}}" alt="QR-код для приложения-аутентификатора" width="280" height="280"><p class="mono">{{.Secret}}</p>
+<form method="post" action="/admin/2fa/confirm" class="row"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="secret" value="{{.Secret}}">
+<label>Код<input name="code" inputmode="numeric" maxlength="6" required autocomplete="one-time-code"></label><button>Включить</button></form></section>{{end}}
+{{template "foot" .}}{{end}}

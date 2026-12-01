@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="#0B1220"/>
+  <!-- облачко = личная переписка -->
+  <path d="M 90 56 H 166 A 38 38 0 0 1 204 94 V 128 A 38 38 0 0 1 166 166 H 124 L 82 198 L 96 166 H 90 A 38 38 0 0 1 52 128 V 94 A 38 38 0 0 1 90 56 Z"
+        stroke="#38BDF8" stroke-width="12" stroke-linejoin="round" fill="none"/>
+  <!-- линия = защищённый канал между двумя людьми -->
+  <path d="M 100 111 H 156" stroke="#38BDF8" stroke-width="12" stroke-linecap="round" fill="none"/>
+  <!-- узлы -->
+  <g fill="#38BDF8">
+    <circle cx="100" cy="111" r="14"/>
+    <circle cx="156" cy="111" r="14"/>
+  </g>
+</svg>

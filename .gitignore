@@ -1,0 +1,7 @@
+# сборки
+/dist/
+/server/netlyro-server
+/server/netlyro-loadtest
+*.exe
+# локальные данные сервера при испытаниях
+/server/data/
