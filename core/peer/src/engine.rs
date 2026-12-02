@@ -20,13 +20,14 @@ use netlyro_core::transfer::{IncomingFile, OutgoingFile};
 use netlyro_core::trust::{ContactTrust, TrustEvent};
 use netlyro_core::util::now_ms;
 use netlyro_core::{Error, Result};
+use rtc::ice::mdns::MulticastDnsMode;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit, RTCDataChannelState};
 use webrtc::peer_connection::{
     PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceCandidateInit,
     RTCIceServer, RTCIceTransportPolicy, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription,
-    RTCStatsReportEntry, StatsSelector,
+    RTCStatsReportEntry, SettingEngineBuilder, StatsSelector,
 };
 
 use crate::profile::Profile;
@@ -485,6 +486,7 @@ impl Engine {
                 if polite && self.online_since.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
                     continue;
                 }
+                self.retry_at.insert(dev.clone(), Instant::now() + Duration::from_secs(2));
                 self.connect(&dev).await?;
             }
         }
@@ -555,8 +557,12 @@ impl Engine {
         let policy = if self.opts.relay_only { RTCIceTransportPolicy::Relay } else { RTCIceTransportPolicy::All };
         let cfg =
             RTCConfigurationBuilder::new().with_ice_servers(self.ice.clone()).with_ice_transport_policy(policy).build();
+        // mDNS не нужен: адреса кандидатов передаются как есть (и в изолированных сетях CI нет
+        // маршрута для многоадресной рассылки).
+        let settings = SettingEngineBuilder::new().with_multicast_dns_mode(MulticastDnsMode::Disabled).build();
         let pc = PeerConnectionBuilder::new()
             .with_configuration(cfg)
+            .with_setting_engine(settings)
             .with_handler(Arc::new(Handler { dev: dev.to_owned(), conn: conn.to_owned(), tx: self.tx.clone() }))
             .with_udp_addrs(vec![format!("{}:0", self.bind)])
             .with_data_channel_send_buffer_limit(BUFFER_HIGH)
