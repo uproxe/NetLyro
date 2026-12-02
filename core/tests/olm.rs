@@ -311,7 +311,8 @@ fn подмена_сигнализации_сервером() {
     let mut alice = alice;
     let otk = bob.devs[0].id.one_time_keys_to_upload(0)[0].key.clone();
     bob.devs[0].id.mark_published();
-    alice.devs[0].sessions.create_outbound(&alice.devs[0].id, &bob_curve, &otk).unwrap();
+    let a0 = &mut alice.devs[0];
+    a0.sessions.create_outbound(&a0.id, &bob_curve, &otk).unwrap();
     let real = "v=0\r\na=fingerprint:sha-256 AA:BB:CC\r\n";
     let (_, w) = send(&mut alice, 0, &bob, 0, kind::RTC_OFFER, json!({"sdp": real}), now);
     let got = recv(&mut bob, 0, &alice, 0, &w, now).unwrap();
