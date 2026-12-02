@@ -587,7 +587,6 @@ impl Engine {
             .with_setting_engine(settings)
             .with_handler(Arc::new(Handler { dev: dev.to_owned(), conn: conn.to_owned(), tx: self.tx.clone() }))
             .with_udp_addrs(vec![format!("{}:0", self.bind)])
-            .with_data_channel_send_buffer_limit(BUFFER_HIGH)
             .build()
             .await
             .map_err(net_err)?;
@@ -1167,6 +1166,14 @@ async fn send_task(
             .map_err(|_| "канал файла закрыт".to_owned())?;
         let mut n = 0u64;
         while let Some((i, sealed)) = reader.next_chunk().map_err(|e| e.to_string())? {
+            // Пауза, пока в канале больше 1 МиБ неподтверждённых данных, — до 256 КиБ. Счётчик опрашивается
+            // сам: в webrtc-rs 0.21 уведомления о свободном месте в канале, открытом отвечающей стороной,
+            // приходили с опозданием до секунды, и скорость падала до ~1 МБ/с.
+            if dc.outstanding_bytes().await.map_err(|e| format!("канал: {e}"))? > BUFFER_HIGH {
+                while dc.outstanding_bytes().await.map_err(|e| format!("канал: {e}"))? > BUFFER_LOW {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }
             let frame = encode_chunk_frame(i, &sealed);
             dc.send(BytesMut::from(&frame[..])).await.map_err(|e| format!("канал: {e}"))?;
             n += 1;
