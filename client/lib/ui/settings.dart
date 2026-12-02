@@ -9,6 +9,57 @@ import '../core/platform.dart';
 import 'common.dart';
 import 'home.dart';
 
+/// Смена пароля. `forced` — администратор выдал временный пароль: без смены сервер не работает.
+Future<void> changePasswordDialog(BuildContext context, {bool forced = false}) async {
+  final old = TextEditingController();
+  final n1 = TextEditingController();
+  final n2 = TextEditingController();
+  while (true) {
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: !forced,
+      builder: (c) => AlertDialog(
+        title: Text(forced ? 'Нужно сменить пароль' : 'Смена пароля'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (forced)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: Text('Администратор выдал временный пароль. Придумайте свой — до этого переписка не работает.'),
+            ),
+          TextField(
+            controller: old,
+            obscureText: true,
+            decoration: InputDecoration(labelText: forced ? 'Временный пароль' : 'Текущий пароль'),
+          ),
+          const SizedBox(height: 10),
+          TextField(controller: n1, obscureText: true, decoration: const InputDecoration(labelText: 'Новый пароль')),
+          const SizedBox(height: 10),
+          TextField(controller: n2, obscureText: true, decoration: const InputDecoration(labelText: 'Ещё раз')),
+        ]),
+        actions: [
+          if (!forced) TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Сменить')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    if (n1.text != n2.text) {
+      toast('Новые пароли не совпадают.');
+      continue;
+    }
+    if (n1.text.length < 8) {
+      toast('Пароль — не короче 8 символов.');
+      continue;
+    }
+    final r = await guard(() => Engine.I.req('password.change', {'old': old.text, 'new': n1.text}));
+    if (r != null) {
+      toast('Пароль изменён.');
+      return;
+    }
+    if (!forced || !context.mounted) return;
+  }
+}
+
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.onLoggedOut});
   final VoidCallback onLoggedOut;
@@ -54,39 +105,7 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents {
     await _set({'download_dir': u.toFilePath()});
   }
 
-  Future<void> _changePassword() async {
-    final old = TextEditingController();
-    final n1 = TextEditingController();
-    final n2 = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Смена пароля'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: old, obscureText: true, decoration: const InputDecoration(labelText: 'Текущий пароль')),
-          const SizedBox(height: 10),
-          TextField(controller: n1, obscureText: true, decoration: const InputDecoration(labelText: 'Новый пароль')),
-          const SizedBox(height: 10),
-          TextField(controller: n2, obscureText: true, decoration: const InputDecoration(labelText: 'Ещё раз')),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Сменить')),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    if (n1.text != n2.text) {
-      toast('Новые пароли не совпадают.');
-      return;
-    }
-    if (n1.text.length < 8) {
-      toast('Пароль — не короче 8 символов.');
-      return;
-    }
-    final r = await guard(() => Engine.I.req('password.change', {'old': old.text, 'new': n1.text}));
-    if (r != null) toast('Пароль изменён.');
-  }
+  Future<void> _changePassword() => changePasswordDialog(context);
 
   Future<void> _logout() async {
     final ok = await confirm(

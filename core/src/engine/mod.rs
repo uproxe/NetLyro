@@ -454,7 +454,7 @@ impl Core {
 
     async fn on_tick(&mut self) -> Result<()> {
         self.net_tick().await?;
-        if self.acct.is_none() || self.need_password {
+        if self.acct.is_none() || self.need_password || self.net.must_change_password {
             return Ok(());
         }
         self.peers_tick().await?;
@@ -489,6 +489,14 @@ impl Core {
             "account.logout" => self.account_logout().await,
             "password.change" => {
                 self.ws()?.request("password.change", json!({"old": s("old"), "new": s("new")})).await?;
+                if self.net.must_change_password {
+                    // Теперь сервер выполнит всё остальное — подключаемся заново как обычно.
+                    self.net.must_change_password = false;
+                    if let Some(ws) = self.ws.take() {
+                        ws.close().await;
+                    }
+                    self.net_connect_soon(Duration::ZERO);
+                }
                 Ok(json!({}))
             }
             "contacts.list" => Ok(self.contacts_json()),
@@ -541,6 +549,7 @@ impl Core {
             "account": a,
             "connected": self.ws.as_ref().is_some_and(|w| w.is_open()),
             "need_password": self.need_password,
+            "must_change_password": self.net.must_change_password,
             "linking": self.link.new_device_phase(),
         })
     }

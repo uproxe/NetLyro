@@ -58,6 +58,7 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
     AppState.I.refresh();
     listen('state', (v) => AppState.I.set(v));
     listen('auth.required', (v) => _relogin('${v['message'] ?? ''}'));
+    listen('password.change_required', (_) => changePasswordDialog(context, forced: true));
     listen('link.request', (v) {
       AppState.I.linkRequests['${v['link_id']}'] = v;
       AppState.I.changed();

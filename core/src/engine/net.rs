@@ -15,11 +15,17 @@ pub(crate) struct NetState {
     pub connecting: bool,
     pub next_try: Option<Instant>,
     pub attempt: u32,
+    /// Номер текущего соединения с сервером: события старых соединений (например, их
+    /// `disconnected` после переподключения) не должны трогать новое.
+    pub generation: u64,
+    /// Временный пароль: сервер разрешает только смену пароля.
+    pub must_change_password: bool,
 }
 
-fn forward(mut events: mpsc::Receiver<Value>, tx: mpsc::UnboundedSender<Input>, link: bool) {
+fn forward(mut events: mpsc::Receiver<Value>, tx: mpsc::UnboundedSender<Input>, link: bool, generation: u64) {
     tokio::spawn(async move {
-        while let Some(v) = events.recv().await {
+        while let Some(mut v) = events.recv().await {
+            v["_gen"] = json!(generation);
             let input = if link { Input::LinkServer(v) } else { Input::Server(v) };
             if tx.send(input).is_err() {
                 break;
@@ -29,7 +35,7 @@ fn forward(mut events: mpsc::Receiver<Value>, tx: mpsc::UnboundedSender<Input>, 
 }
 
 pub(crate) fn forward_link(events: mpsc::Receiver<Value>, tx: mpsc::UnboundedSender<Input>) {
-    forward(events, tx, true);
+    forward(events, tx, true, 0);
 }
 
 impl Core {
@@ -43,7 +49,8 @@ impl Core {
         }
         if self.ws.as_ref().is_some_and(|w| w.is_open()) {
             // Учётные данные TURN живут сутки — обновляем раз в 6 часов.
-            if self.ice_at.is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600)) {
+            if !self.net.must_change_password && self.ice_at.is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600))
+            {
                 self.refresh_ice().await;
             }
             return Ok(());
@@ -95,9 +102,19 @@ impl Core {
     pub async fn net_ready(&mut self, ws: Ws, auth: Value, events: mpsc::Receiver<Value>) -> Result<()> {
         self.net.connecting = false;
         self.net.attempt = 0;
-        forward(events, self.tx.clone(), false);
-        self.ws = Some(ws.clone());
+        self.net.generation += 1;
+        forward(events, self.tx.clone(), false, self.net.generation);
+        if let Some(old) = self.ws.replace(ws.clone()) {
+            old.close().await;
+        }
         tracing_log("связь с сервером установлена");
+        self.net.must_change_password = auth["must_change_password"].as_bool().unwrap_or(false);
+        if self.net.must_change_password {
+            // Пароль сброшен администратором: до смены пароля сервер ничего другого не выполнит.
+            self.emit_state();
+            self.emit("password.change_required", json!({}));
+            return Ok(());
+        }
 
         // Одноразовые ключи.
         let count = auth["otk_count"].as_u64().unwrap_or(0) as usize;
@@ -194,6 +211,10 @@ impl Core {
 
     pub async fn on_server(&mut self, v: Value) -> Result<()> {
         let t = v["t"].as_str().unwrap_or_default();
+        if v["_gen"].as_u64() != Some(self.net.generation) {
+            // Событие закрытого соединения.
+            return Ok(());
+        }
         match t {
             "disconnected" => {
                 tracing_log(&format!("связь с сервером потеряна: {}", v["reason"]));

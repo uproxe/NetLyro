@@ -245,7 +245,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 480),
           child: ListView(padding: const EdgeInsets.all(20), children: [
-            ServerFields(onChanged: (s, f, i) => setState(() => (server, fp, invite) = (s, f, i))),
+            ServerFields(
+              onChanged: (s, f, i) => setState(() {
+                server = s;
+                fp = f;
+                invite = i;
+              }),
+            ),
             const SizedBox(height: 8),
             TextField(
               controller: login,
@@ -389,7 +395,13 @@ class _LinkDeviceScreenState extends State<LinkDeviceScreen> with EngineEvents {
   }
 
   List<Widget> _form() => [
-        ServerFields(withInvite: false, onChanged: (s, f, _) => setState(() => (server, fp) = (s, f))),
+        ServerFields(
+          withInvite: false,
+          onChanged: (s, f, _) => setState(() {
+            server = s;
+            fp = f;
+          }),
+        ),
         const SizedBox(height: 8),
         TextField(controller: login, decoration: const InputDecoration(labelText: 'Логин')),
         const SizedBox(height: 12),
