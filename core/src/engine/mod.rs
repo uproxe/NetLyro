@@ -584,7 +584,22 @@ pub fn error_json(e: &Error) -> Value {
 }
 
 /// Журнал движка — в stderr (в приложении его можно перенаправить).
+/// Журнал движка: в stderr, а если задана переменная окружения `NETLYRO_LOG` — ещё и в этот файл
+/// (у приложения на компьютере stderr обычно никуда не выводится).
 pub fn tracing_log(s: &str) {
     let ms = now_ms();
-    eprintln!("[{:02}:{:02}:{:02}.{:03}] {s}", (ms / 3_600_000) % 24, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000);
+    let line = format!(
+        "[{:02}:{:02}:{:02}.{:03}] {s}",
+        (ms / 3_600_000) % 24,
+        (ms / 60_000) % 60,
+        (ms / 1000) % 60,
+        ms % 1000
+    );
+    eprintln!("{line}");
+    if let Some(p) = std::env::var_os("NETLYRO_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
 }

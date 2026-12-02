@@ -45,7 +45,11 @@ class RtcHost implements RtcCommands {
   final Engine e;
   final Map<String, _Pc> _pcs = {};
 
+  /// Журнал команд (для испытаний и отладки).
+  static void Function(String)? trace;
+
   void _event(String ev, String conn, [Map<String, dynamic> extra = const {}]) {
+    if (ev != 'binary') trace?.call('rtc событие $ev $conn ${extra['state'] ?? extra['label'] ?? ''}');
     e.postJson({'t': 'rtc.event', 'ev': ev, 'conn': conn, ...extra});
   }
 
@@ -58,9 +62,11 @@ class RtcHost implements RtcCommands {
     final id = cmd['id'];
     final conn = '${cmd['conn'] ?? ''}';
     final label = '${cmd['label'] ?? ''}';
+    final op = cmd['op'];
+    if (op != 'send_binary') trace?.call('rtc → $op $conn $label');
     try {
       Object? ok;
-      switch (cmd['op']) {
+      switch (op) {
         case 'create':
           await _create(conn, (cmd['ice'] as List?) ?? const [], cmd['relay_only'] == true);
         case 'offer':
@@ -86,8 +92,10 @@ class RtcHost implements RtcCommands {
         case 'close':
           await _close(conn);
       }
+      if (op != 'send_binary') trace?.call('rtc ← $op готово');
       e.postJson({'t': 'rtc.reply', 'id': id, 'ok': ok ?? {}});
     } catch (err) {
+      trace?.call('rtc ← $op ошибка: $err');
       e.postJson({'t': 'rtc.reply', 'id': id, 'error': '$err'});
     }
   }

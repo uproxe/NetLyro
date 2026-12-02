@@ -49,6 +49,7 @@ void main() {
     final dir = await Directory.systemTemp.createTemp('netlyro-e2e-');
     final e = Engine.I;
     e.rtc = RtcHost(e);
+    RtcHost.trace = step;
     // Ход соединения — в журнал испытания.
     final sub = e.events.where((v) => v['e'] == 'peer' || v['e'] == 'sync').listen((v) {
       step('событие: ${jsonEncode(v)}');
