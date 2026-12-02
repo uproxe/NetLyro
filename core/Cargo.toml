@@ -1,0 +1,41 @@
+[package]
+name = "netlyro-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+description = "Общее ядро NetLyro: ключи, Olm, подписанные списки устройств, шифрование файлов, локальная база"
+
+[lib]
+name = "netlyro_core"
+
+[dependencies]
+# Olm (Double Ratchet) и ECIES; libolm-совместимость не нужна — меньше кода
+vodozemac = { version = "0.11.2", default-features = false, features = ["precomputed-tables"] }
+# то же поколение RustCrypto, что внутри vodozemac: один набор криптографии на всё ядро
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+sha2 = "0.11"
+hkdf = "0.13"
+getrandom = "0.4"
+argon2 = "0.5"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+zeroize = { version = "1", features = ["derive"] }
+# SQLite с шифрованием всей базы (SQLCipher); OpenSSL собирается из исходников — одинаково на всех системах
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "6", features = ["crypto-rust"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

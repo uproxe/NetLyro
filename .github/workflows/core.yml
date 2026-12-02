@@ -1,0 +1,131 @@
+# Криптоядро NetLyro (Rust): форматирование, clippy, тесты на Linux, Windows и macOS,
+# хранилища ключей ОС, сборка под Android, проверка зависимостей на уязвимости,
+# перекрёстная проверка с сервером на Go, передача 1 ГБ с замером памяти.
+name: Криптоядро
+run-name: Криптоядро — ${{ github.ref_name }}
+
+on:
+  push:
+    branches: [main, dev]
+    paths: ['core/**', '.github/workflows/core.yml', 'server/internal/server/rust_fixture_test.go']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: core
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: 1
+
+jobs:
+  lint:
+    name: Форматирование, clippy, уязвимости
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Версии
+        run: rustc --version && cargo --version
+      - name: Форматирование
+        run: cargo fmt --check
+      - name: Зависимости (Cargo.lock)
+        run: |
+          [ -f Cargo.lock ] || cargo generate-lockfile
+          echo "----- Cargo.lock -----"; cat Cargo.lock; echo "----- конец Cargo.lock -----"
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Известные уязвимости в зависимостях
+        run: cargo audit
+      - uses: actions/upload-artifact@v5
+        with:
+          name: cargo-lock
+          path: core/Cargo.lock
+
+  test:
+    name: Тесты — ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Windows, os: windows-2025 }
+          - { name: macOS, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Тесты
+        shell: bash
+        env:
+          NETLYRO_TEST_KEYCHAIN: ${{ matrix.name == 'macOS' && '1' || '' }}
+        run: cargo test --release
+
+      - name: Secret Service (GNOME Keyring в отдельном сеансе D-Bus)
+        if: matrix.name == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnome-keyring dbus-x11 >/dev/null
+          dbus-run-session -- sh -c '
+            printf "ci-keyring-pass" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            NETLYRO_TEST_SECRET_SERVICE=1 cargo test --release --test keystore -- --nocapture secret_service
+          '
+
+      - name: Передача 1 ГБ потоком (время и пик памяти)
+        if: matrix.name == 'Linux'
+        run: cargo test --release --test files -- --ignored --nocapture
+
+      - name: Образец для сервера
+        if: matrix.name == 'Linux'
+        run: NETLYRO_FIXTURE_OUT="$RUNNER_TEMP/fixture.json" cargo test --release --test fixture -- --nocapture
+      - uses: actions/setup-go@v6
+        if: matrix.name == 'Linux'
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: false
+      - name: Сервер проверяет образец ядра
+        if: matrix.name == 'Linux'
+        working-directory: server
+        run: NETLYRO_FIXTURE="$RUNNER_TEMP/fixture.json" go test -run TestRustFixture -v ./internal/server/
+
+  android:
+    name: Сборка под Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Сборка (arm64-v8a, armeabi-v7a, x86_64)
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          echo "NDK: $ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 build --release
