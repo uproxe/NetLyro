@@ -42,7 +42,7 @@ jobs:
         run: |
           mkdir -p $NL
           (cd server && CGO_ENABLED=0 go build -trimpath -o $NL/netlyro-server ./cmd/netlyro-server)
-          (cd core && cargo build --release -p netlyro-peer && cp target/release/netlyro-peer $NL/)
+          (cd core && cargo build --release --locked -p netlyro-peer && cp target/release/netlyro-peer $NL/)
           ls -l $NL
           nproc; free -m; df -h /tmp | tail -1
       - name: Инструменты сети
