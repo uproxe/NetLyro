@@ -553,7 +553,8 @@ impl Core {
         }
         c.msg_open = true;
         c.last_active = Instant::now();
-        let own = c.owner == self.acct()?.login;
+        let owner = c.owner.clone();
+        let own = owner == self.acct()?.login;
         tracing_log(&format!("канал msg с {dev} открыт"));
         self.emit_peer(dev);
         self.flush_pending(dev).await?;
