@@ -86,10 +86,10 @@ pub(crate) enum Input {
 pub(crate) enum Internal {
     WsReady { ws: Ws, auth: Value, events: mpsc::Receiver<Value> },
     WsFailed(Error),
-    FilePrepared { chat: String, path: PathBuf, result: Result<crate::transfer::OutgoingFile> },
+    FilePrepared { chat: String, path: PathBuf, result: Box<Result<crate::transfer::OutgoingFile>> },
     FileSendEnded { id: String, dev: String, result: std::result::Result<u64, String> },
     FileSendProgress { id: String, bytes: u64 },
-    IncomingOpened { id: String, result: Result<crate::transfer::IncomingFile> },
+    IncomingOpened { id: String, result: Box<Result<crate::transfer::IncomingFile>> },
     IncomingFinished { id: String, dev: String, result: Result<PathBuf> },
 }
 
@@ -441,13 +441,13 @@ impl Core {
         match i {
             Internal::WsReady { ws, auth, events } => self.net_ready(ws, auth, events).await,
             Internal::WsFailed(e) => self.net_failed(e),
-            Internal::FilePrepared { chat, path, result } => self.file_prepared(&chat, path, result).await,
+            Internal::FilePrepared { chat, path, result } => self.file_prepared(&chat, path, *result).await,
             Internal::FileSendEnded { id, dev, result } => self.file_send_ended(&id, &dev, result).await,
             Internal::FileSendProgress { id, bytes } => {
                 self.file_progress(&id, bytes, false);
                 Ok(())
             }
-            Internal::IncomingOpened { id, result } => self.file_opened(&id, result).await,
+            Internal::IncomingOpened { id, result } => self.file_opened(&id, *result).await,
             Internal::IncomingFinished { id, dev, result } => self.file_finished(&id, &dev, result).await,
         }
     }

@@ -17,7 +17,11 @@
 #   2. оба за конусным NAT: сообщения и файл 100 МБ — ожидается пара через STUN (srflx/prflx);
 #   3. оба за симметричным NAT: файл 1 ГБ через TURN, получатель аварийно завершается посередине
 #      (kill -9) и после перезапуска продолжает с места обрыва;
-#   4. симметричный NAT, у получателя на 12 секунд пропадает сеть посередине файла 300 МБ.
+#   4. симметричный NAT, у получателя на 12 секунд пропадает сеть посередине файла 300 МБ;
+#   5. второе устройство alice: привязка по QR-коду и проверочному коду, контакты из состояния
+#      аккаунта, история переписки от первого устройства напрямую, затем переписка с двух устройств.
+#
+# Клиент — netlyro-peer на движке ядра (тот же код, что в приложениях, WebRTC — webrtc-rs).
 set -euo pipefail
 
 NL=${NL:-/tmp/nlp2p}
@@ -233,6 +237,44 @@ scenario_direct() {
   [[ -n "$p" && "$p" != *relay* ]] || fail "ожидалось прямое соединение без TURN, получено $p"
 }
 
+scenario_devices() {
+  log "Сценарий 5: второе устройство alice — привязка, контакты и история от своего устройства, переписка с двух устройств"
+  local q=$NL/link.qr c=$NL/link.code stop=$NL/link.stop
+  rm -f "$q" "$c" "$stop"
+  # Первое устройство подтверждает новое и остаётся в сети, пока новое не получит историю.
+  run_peer pubA alice bob "$RESULTS/5-alice-approve.json" --approve-qr "$q" --approve-code "$c" --stop-file "$stop" & local a=$!
+  ip netns exec pubA "$PEER" link --server 11.0.0.1:8443 --fp "$FP" --data "$NL/u/alice2" --login alice \
+    --password "$PASS" --name alice2 --qr-file "$q" --code-file "$c" --peer bob --expect-history 21 --timeout 300 \
+    --report "$RESULTS/5-alice2-link.json" >"$RESULTS/5-alice2-link.json.out" 2>"$RESULTS/5-alice2-link.json.log" & local n=$!
+  if ! wait $n; then
+    touch "$stop"; wait $a || true
+    show alice "$RESULTS/5-alice-approve.json"; show alice2 "$RESULTS/5-alice2-link.json"
+    fail "привязка устройства или синхронизация истории не прошла"
+  fi
+  touch "$stop"
+  wait $a || { show alice "$RESULTS/5-alice-approve.json"; fail "первое устройство не завершило подтверждение"; }
+  python3 - "$RESULTS/5-alice2-link.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["linked"] and r["contacts_synced"] and r["history"] >= 21, r
+print(f"привязка за {r['link_seconds']:.1f} с, контакты получены, история: {r['history']} сообщений за {r['history_seconds']:.1f} с")
+PY
+  # Переписка: bob пишет обоим устройствам alice, alice2 отвечает, первое устройство видит ответ синхронизацией.
+  local s2=$NL/phase5.stop
+  rm -f "$s2"
+  run_peer pubB bob alice "$RESULTS/5-bob.json" --send-messages 5 --tag B5 --expect-messages 3 --expect-tag A3 --stop-file "$s2" & local b=$!
+  run_peer pubA alice2 bob "$RESULTS/5-alice2.json" --send-messages 3 --tag A3 --expect-messages 5 --expect-tag B5 --stop-file "$s2" & local n2=$!
+  run_peer pubA alice bob "$RESULTS/5-alice.json" --expect-messages 5 --expect-tag B5 --expect-own 3 --own-tag A3 & local a2=$!
+  if ! wait $a2; then
+    touch "$s2"; wait $b || true; wait $n2 || true
+    show alice "$RESULTS/5-alice.json"; show alice2 "$RESULTS/5-alice2.json"; show bob "$RESULTS/5-bob.json"
+    fail "первое устройство не получило сообщения собеседника или свои с другого устройства"
+  fi
+  touch "$s2"
+  wait_pair $b $n2 bob "$RESULTS/5-bob.json" alice2 "$RESULTS/5-alice2.json"
+  echo "переписка с двух устройств: bob → оба устройства alice, alice2 → bob, alice видит ответ alice2"
+}
+
 scenario_cone() {
   nat_mode cone
   log "Сценарий 2: оба за конусным NAT — через STUN"
@@ -325,6 +367,11 @@ for sc in ("3", "4"):
         after = {l.split()[0]: list(map(int, l.split()[1:])) for l in open(a)}
         parts = [f"{ns}: ошибок {after[ns][0]-before[ns][0]}, переполнений очереди {after[ns][1]-before[ns][1]}" for ns in after]
         print(f"\nUDP в сценарии {sc} — " + "; ".join(parts) + ".")
+l = load("5-alice2-link.json")
+if l:
+    print(f"\nСценарий 5 — второе устройство: привязка за {l['link_seconds']:.1f} с, контакты из состояния аккаунта: "
+          f"{'да' if l['contacts_synced'] else 'нет'}, история от первого устройства: {l['history']} сообщений "
+          f"за {l['history_seconds']:.1f} с.")
 s = load("3-server.json")
 if s:
     print(f"\nСервер во время сценария 3 (TURN, 35 % ядра, 512 МБ): процессор в среднем {s['cpu_avg']} %, "
@@ -341,6 +388,7 @@ case "${1:-all}" in
     head -c $((100 * 1024 * 1024)) /dev/urandom > "$NL/mid.bin"
     head -c $((300 * 1024 * 1024)) /dev/urandom > "$NL/flap.bin"
     scenario_direct
+    scenario_devices
     scenario_cone
     scenario_symmetric_kill
     scenario_flap

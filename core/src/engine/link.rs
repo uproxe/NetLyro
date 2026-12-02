@@ -318,10 +318,8 @@ impl Core {
                     }
                 }
             }
-            "link.cancelled" => {
-                if self.link.requests.remove(link_id).is_some() {
-                    self.emit("link.cancelled", json!({"link_id": link_id}));
-                }
+            "link.cancelled" if self.link.requests.remove(link_id).is_some() => {
+                self.emit("link.cancelled", json!({"link_id": link_id}));
             }
             _ => {}
         }

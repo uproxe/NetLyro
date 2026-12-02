@@ -165,10 +165,6 @@ impl Store {
         &self.conn
     }
 
-    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
-        &mut self.conn
-    }
-
     /// Сменить ключ базы (например, при переходе на другое хранилище ключей).
     pub fn rekey(&self, new_key: &[u8; 32]) -> Result<()> {
         // SQLCipher меняет ключ только вне режима WAL.

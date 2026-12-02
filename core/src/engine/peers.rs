@@ -328,11 +328,11 @@ impl Core {
                 pair: None,
             },
         );
-        if !self.send_signal(dev, kind::RTC_OFFER, &RtcBody::sdp(&conn, &sdp)).await? {
-            if let Some(c) = self.peers.conns.remove(dev) {
-                self.peers.by_conn.remove(&c.id);
-                self.host.close(&c.id).await;
-            }
+        if !self.send_signal(dev, kind::RTC_OFFER, &RtcBody::sdp(&conn, &sdp)).await?
+            && let Some(c) = self.peers.conns.remove(dev)
+        {
+            self.peers.by_conn.remove(&c.id);
+            self.host.close(&c.id).await;
         }
         Ok(())
     }

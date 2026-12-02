@@ -167,7 +167,8 @@ impl Core {
         let mime = guess_mime(&path);
         tokio::task::spawn_blocking(move || {
             let result = OutgoingFile::prepare(&path, mime);
-            let _ = tx.send(Input::Internal(Internal::FilePrepared { chat: chat_owned, path, result }));
+            let _ =
+                tx.send(Input::Internal(Internal::FilePrepared { chat: chat_owned, path, result: Box::new(result) }));
         });
         self.emit("file.preparing", json!({"chat": chat, "name": name, "size": meta.len()}));
         Ok(json!({"preparing": true, "name": name}))
@@ -349,7 +350,7 @@ impl Core {
                 let (tx, id) = (self.tx.clone(), id.to_owned());
                 tokio::task::spawn_blocking(move || {
                     let result = IncomingFile::open(&dir, &offer);
-                    let _ = tx.send(Input::Internal(Internal::IncomingOpened { id, result }));
+                    let _ = tx.send(Input::Internal(Internal::IncomingOpened { id, result: Box::new(result) }));
                 });
             }
             return Ok(());
