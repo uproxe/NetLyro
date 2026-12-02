@@ -80,7 +80,7 @@ jobs:
         shell: bash
         env:
           NETLYRO_TEST_KEYCHAIN: ${{ matrix.name == 'macOS' && '1' || '' }}
-        run: cargo test --release --locked
+        run: cargo test --release --locked -p netlyro-core -p netlyro-ffi
 
       - name: Secret Service (GNOME Keyring в отдельном сеансе D-Bus)
         if: matrix.name == 'Linux'

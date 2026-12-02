@@ -11,7 +11,7 @@ description = "Общее ядро NetLyro: ключи, Olm, подписанн�
 name = "netlyro_core"
 
 [workspace]
-members = [".", "peer"]
+members = [".", "peer", "ffi"]
 
 [features]
 default = ["net"]
