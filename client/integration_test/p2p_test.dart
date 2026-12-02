@@ -55,9 +55,9 @@ void main() {
       ..ordered = true
       ..id = -1);
     step('проба: канал создан (${ch.label})');
-    final offer = await probe.createOffer({});
-    await probe.setLocalDescription(offer);
-    step('проба: предложение ${offer.sdp?.length ?? 0} байт');
+    final sdp = await probe.createOffer({});
+    await probe.setLocalDescription(sdp);
+    step('проба: предложение ${sdp.sdp?.length ?? 0} байт');
     await probe.close();
     step('проба: с сервером STUN');
     final probe2 = await createPeerConnection({
