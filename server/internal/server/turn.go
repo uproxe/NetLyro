@@ -116,6 +116,7 @@ func startBuiltinTURN(cfg Config, log *slog.Logger) (*builtinTURN, error) {
 	if err != nil {
 		return nil, fmt.Errorf("порт TURN %d/udp занят или недоступен: %w", cfg.TURN.Port, err)
 	}
+	setUDPBuffers(udp)
 	tcp, err := net.Listen("tcp4", "0.0.0.0"+addr)
 	if err != nil {
 		udp.Close()
@@ -129,11 +130,11 @@ func startBuiltinTURN(cfg Config, log *slog.Logger) (*builtinTURN, error) {
 	b := &builtinTURN{allocs: map[string]int{}}
 	allowPrivate := cfg.TURN.AllowPrivatePeers
 	perm := func(_ net.Addr, peer net.IP) bool { return peerAllowed(peer, allowPrivate) }
-	gen := func() *turn.RelayAddressGeneratorPortRange {
-		return &turn.RelayAddressGeneratorPortRange{
+	gen := func() bufferedRelay {
+		return bufferedRelay{&turn.RelayAddressGeneratorPortRange{
 			RelayAddress: rip, Address: "0.0.0.0",
 			MinPort: uint16(cfg.TURN.RelayMinPort), MaxPort: uint16(cfg.TURN.RelayMaxPort),
-		}
+		}}
 	}
 	quota := cfg.TURN.UserQuota
 	srv, err := turn.NewServer(turn.ServerConfig{
@@ -219,4 +220,30 @@ func STUNCheck(hostPort string, timeout time.Duration) (time.Duration, error) {
 		return 0, errors.New("неверный ответ STUN")
 	}
 	return time.Since(start), nil
+}
+
+// udpBuffer — сколько просить у ядра под очередь UDP-сокетов TURN. На слабом VPS процесс может
+// ненадолго не получать процессор (соседи, ограничение по времени); пакеты в это время ждут в очереди
+// сокета, и если она мала (по умолчанию в Linux ~208 КБ), теряются, а передача через TURN замедляется.
+// Ядро урезает запрос до net.core.rmem_max / wmem_max — установщик поднимает их до 4 МБ.
+const udpBuffer = 4 << 20
+
+func setUDPBuffers(c net.PacketConn) {
+	if u, ok := c.(*net.UDPConn); ok {
+		_ = u.SetReadBuffer(udpBuffer)
+		_ = u.SetWriteBuffer(udpBuffer)
+	}
+}
+
+// bufferedRelay — выделение портов ретрансляции с увеличенной очередью сокетов.
+type bufferedRelay struct {
+	*turn.RelayAddressGeneratorPortRange
+}
+
+func (b bufferedRelay) AllocatePacketConn(c turn.AllocateListenerConfig) (net.PacketConn, net.Addr, error) {
+	pc, addr, err := b.RelayAddressGeneratorPortRange.AllocatePacketConn(c)
+	if err == nil {
+		setUDPBuffers(pc)
+	}
+	return pc, addr, err
 }

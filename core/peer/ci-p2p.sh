@@ -103,6 +103,9 @@ setup_net() {
 # ---------- сервер ----------
 
 start_server() {
+  # Очередь UDP-сокетов до 4 МБ — так настроит систему установщик (этап 7): TURN на слабом VPS
+  # не теряет пакеты, пока ждёт процессора.
+  sysctl -qw net.core.rmem_max=4194304 net.core.wmem_max=4194304
   ip netns exec srv "$SRV" setup -data "$NL/srv" -yes -host 11.0.0.1 -listen 11.0.0.1:8443 -tls self \
     -registration open -admin admin -turn builtin -turn-public-ip 11.0.0.1
   systemd-run --unit=nlp2p -p CPUQuota=35% -p MemoryMax=512M -E GOMEMLIMIT=64MiB \
@@ -118,6 +121,14 @@ start_server() {
 }
 
 server_pid() { systemctl show -p MainPID --value nlp2p; }
+
+# Потери UDP в очередях сокетов (RcvbufErrors + SndbufErrors) по пространствам имён.
+udp_drops() { # файл
+  for ns in lanA lanB srv; do
+    printf '%s ' "$ns"
+    ip netns exec "$ns" awk '/^Udp:/{n++; if(n==1){for(i=1;i<=NF;i++)h[i]=$i} else {for(i=1;i<=NF;i++) if(h[i]=="RcvbufErrors"||h[i]=="SndbufErrors"||h[i]=="InErrors") s[h[i]]=$i}} END{print s["InErrors"]+0, s["RcvbufErrors"]+0, s["SndbufErrors"]+0}' /proc/net/snmp
+  done > "$1"
+}
 
 # Замер процессора и памяти сервера раз в секунду (пока существует файл-флаг).
 sample_server() { # файл результата
@@ -135,6 +146,12 @@ def rss():
     for l in open(f"/proc/{pid}/status"):
         if l.startswith("VmRSS:"):
             return int(l.split()[1]) / 1024
+def udp_drops():
+    # /proc/<pid>/net/snmp — счётчики сетевого пространства сервера
+    rows = [l.split() for l in open(f"/proc/{pid}/net/snmp") if l.startswith("Udp:")]
+    h, v = rows[0], rows[1]
+    return int(v[h.index("RcvbufErrors")]) + int(v[h.index("SndbufErrors")])
+drops0 = udp_drops()
 samples, prev, t0 = [], cpu(), time.time()
 while os.path.exists(flag):
     time.sleep(1)
@@ -143,7 +160,8 @@ while os.path.exists(flag):
     prev = c
 json.dump({"seconds": round(time.time() - t0), "cpu_avg": round(sum(s["cpu"] for s in samples) / max(len(samples), 1), 1),
            "cpu_max": round(max([s["cpu"] for s in samples] or [0]), 1),
-           "rss_max_mb": round(max([s["rss"] for s in samples] or [0]), 1)}, open(out, "w"))
+           "rss_max_mb": round(max([s["rss"] for s in samples] or [0]), 1),
+           "udp_queue_drops": udp_drops() - drops0}, open(out, "w"))
 PY
   SAMPLER=$!
 }
@@ -232,6 +250,7 @@ scenario_symmetric_kill() {
   log "Сценарий 3: симметричный NAT — TURN, 1 ГБ, аварийное завершение получателя посередине"
   register lanA erin; register lanB frank
   sample_server "$RESULTS/3-server.json"
+  udp_drops "$RESULTS/3-udp-before.txt"
   run_peer lanB frank erin "$RESULTS/3-frank-1.json" --expect-file & local b=$!
   run_peer lanA erin frank "$RESULTS/3-erin.json" --send-file "$NL/big.bin" & local a=$!
   wait_part frank $((400 * 1024 * 1024)) 600 || { show erin "$RESULTS/3-erin.json"; show frank "$RESULTS/3-frank-1.json"; fail "передача не дошла до 400 МБ"; }
@@ -242,6 +261,7 @@ scenario_symmetric_kill() {
   run_peer lanB frank erin "$RESULTS/3-frank-2.json" --expect-file & b=$!
   wait_pair $a $b erin "$RESULTS/3-erin.json" frank "$RESULTS/3-frank-2.json"
   stop_sampling
+  udp_drops "$RESULTS/3-udp-after.txt"
   check_file frank "$NL/big.bin"
   local p; p=$(pair_of "$RESULTS/3-frank-2.json"); echo "пара: $p"
   [[ "$p" == *relay* ]] || fail "ожидалось соединение через TURN (relay), получено $p"
@@ -256,6 +276,7 @@ PY
 scenario_flap() {
   log "Сценарий 4: симметричный NAT, у получателя на 12 секунд пропадает сеть"
   register lanA gina; register lanB hank
+  udp_drops "$RESULTS/4-udp-before.txt"
   run_peer lanB hank gina "$RESULTS/4-hank.json" --expect-file & local b=$!
   run_peer lanA gina hank "$RESULTS/4-gina.json" --send-file "$NL/flap.bin" & local a=$!
   wait_part hank $((100 * 1024 * 1024)) 600 || { show gina "$RESULTS/4-gina.json"; show hank "$RESULTS/4-hank.json"; fail "передача не дошла до 100 МБ"; }
@@ -265,6 +286,7 @@ scenario_flap() {
   ip -n natB link set wan0 up
   log "сеть получателя включена"
   wait_pair $a $b gina "$RESULTS/4-gina.json" hank "$RESULTS/4-hank.json"
+  udp_drops "$RESULTS/4-udp-after.txt"
   check_file hank "$NL/flap.bin"
   python3 - "$RESULTS/4-hank.json" <<'PY'
 import json, sys
@@ -296,10 +318,18 @@ for name, f in rows:
     size = f"{fi.get('size', 0) / 1048576:.0f} МБ" if fi else "—"
     speed = f"{fi.get('mbit_s', 0):.0f} Мбит/с" if fi else "—"
     print(f"| {name} | {pair} | {len(c)} | {size} | {speed} | {fi.get('resumed_from_chunk', 0)} | {'совпал' if fi.get('verified') else '—'} |")
+for sc in ("3", "4"):
+    b, a = os.path.join(d, f"{sc}-udp-before.txt"), os.path.join(d, f"{sc}-udp-after.txt")
+    if os.path.exists(b) and os.path.exists(a):
+        before = {l.split()[0]: list(map(int, l.split()[1:])) for l in open(b)}
+        after = {l.split()[0]: list(map(int, l.split()[1:])) for l in open(a)}
+        parts = [f"{ns}: ошибок {after[ns][0]-before[ns][0]}, переполнений очереди {after[ns][1]-before[ns][1]}" for ns in after]
+        print(f"\nUDP в сценарии {sc} — " + "; ".join(parts) + ".")
 s = load("3-server.json")
 if s:
     print(f"\nСервер во время сценария 3 (TURN, 35 % ядра, 512 МБ): процессор в среднем {s['cpu_avg']} %, "
-          f"максимум {s['cpu_max']} %, память до {s['rss_max_mb']} МБ, {s['seconds']} с.")
+          f"максимум {s['cpu_max']} %, память до {s['rss_max_mb']} МБ, {s['seconds']} с, "
+          f"потеряно пакетов в очередях UDP-сокетов сервера: {s.get('udp_queue_drops', '?')}.")
 PY
 }
 

@@ -135,6 +135,8 @@ struct Conn {
     msg_open: bool,
     started: Instant,
     connected: bool,
+    /// Ответ на наш offer пришёл (или мы сами отвечающая сторона).
+    answered: bool,
     bad_since: Option<Instant>,
 }
 
@@ -544,15 +546,21 @@ impl Engine {
     }
 
     async fn send_signal(&mut self, dev: &str, k: &str, body: &RtcBody) -> Result<()> {
+        self.send_signal_to(dev, k, body).await.map(|_| ())
+    }
+
+    /// Отправить сигнализацию; `Ok(false)` — сервер ответил, что устройство не в сети.
+    async fn send_signal_to(&mut self, dev: &str, k: &str, body: &RtcBody) -> Result<bool> {
         self.ensure_session(dev).await?;
         let env = self.envelope(dev, k, serde_json::to_value(body)?);
         let d = self.device(dev)?;
         let w = seal(&mut self.prof.sessions, &d, &env)?;
         self.prof.save_olm()?;
-        if !self.ws.signal(dev, &encode_signal(&w)).await? {
+        let delivered = self.ws.signal(dev, &encode_signal(&w)).await?;
+        if !delivered {
             log(format!("{dev} не в сети"));
         }
-        Ok(())
+        Ok(delivered)
     }
 
     async fn send_dc(&mut self, dev: &str, k: &str, body: Value) -> Result<()> {
@@ -587,7 +595,6 @@ impl Engine {
             .with_setting_engine(settings)
             .with_handler(Arc::new(Handler { dev: dev.to_owned(), conn: conn.to_owned(), tx: self.tx.clone() }))
             .with_udp_addrs(vec![format!("{}:0", self.bind)])
-            .with_data_channel_send_buffer_limit(BUFFER_HIGH)
             .build()
             .await
             .map_err(net_err)?;
@@ -613,10 +620,19 @@ impl Engine {
                 msg_open: false,
                 started: Instant::now(),
                 connected: false,
+                answered: false,
                 bad_since: None,
             },
         );
-        self.send_signal(dev, kind::RTC_OFFER, &RtcBody::sdp(&conn, &offer.sdp)).await
+        if !self.send_signal_to(dev, kind::RTC_OFFER, &RtcBody::sdp(&conn, &offer.sdp)).await? {
+            // Offer не дошёл — незачем 30 секунд ждать соединения, которого не будет: собеседник
+            // начнёт сам, когда вернётся в сеть, или мы повторим попытку.
+            if let Some(c) = self.conns.remove(dev) {
+                let _ = c.pc.close().await;
+            }
+            self.retry_at.insert(dev.to_owned(), Instant::now() + Duration::from_secs(1));
+        }
+        Ok(())
     }
 
     fn spawn_msg_poll(&self, dev: &str, conn: &str, dc: Arc<dyn DataChannel>) {
@@ -687,6 +703,17 @@ impl Engine {
             "presence" if v["user"] == self.peer_id.as_str() => {
                 self.online = serde_json::from_value(v["devices"].clone()).unwrap_or_default();
                 log(format!("собеседник в сети: {:?}", self.online));
+                // Устройство переподключилось к серверу: сигнализация, отправленная ему до этого, могла
+                // потеряться — неустановленные соединения начинаем заново.
+                let stale: Vec<String> =
+                    self.conns.iter().filter(|(_, c)| !c.connected).map(|(d, _)| d.clone()).collect();
+                for d in stale {
+                    if let Some(c) = self.conns.remove(&d) {
+                        log(format!("соединение {} ещё не установлено — начну заново", c.id));
+                        let _ = c.pc.close().await;
+                    }
+                    self.retry_at.remove(&d);
+                }
                 if self.online.is_empty() {
                     self.online_since = None;
                 } else {
@@ -814,7 +841,13 @@ impl Engine {
     async fn on_rtc(&mut self, dev: &str, k: &str, b: RtcBody) -> Result<()> {
         match k {
             kind::RTC_OFFER => {
-                let current = self.conns.get(dev).map(|c| (c.id.clone(), c.connected));
+                // Наш offer без ответа дольше 3 секунд, скорее всего, потерян (например, собеседник
+                // переподключался к серверу) — такое соединение не мешает принять встречное.
+                let current = self
+                    .conns
+                    .get(dev)
+                    .filter(|c| c.answered || c.connected || c.started.elapsed() < Duration::from_secs(3))
+                    .map(|c| (c.id.clone(), c.connected));
                 let action =
                     on_offer(&self.prof.dev.id, dev, current.as_ref().map(|(c, ok)| (c.as_str(), *ok)), &b.conn);
                 log(format!("offer {} от {dev}: {action:?}", b.conn));
@@ -837,6 +870,7 @@ impl Engine {
                                 msg_open: false,
                                 started: Instant::now(),
                                 connected: false,
+                                answered: true,
                                 bad_since: None,
                             },
                         );
@@ -851,7 +885,8 @@ impl Engine {
                 self.send_signal(dev, kind::RTC_ANSWER, &RtcBody::sdp(&b.conn, &answer.sdp)).await
             }
             kind::RTC_ANSWER => {
-                let Some(c) = self.conns.get(dev).filter(|c| c.id == b.conn && c.offerer) else { return Ok(()) };
+                let Some(c) = self.conns.get_mut(dev).filter(|c| c.id == b.conn && c.offerer) else { return Ok(()) };
+                c.answered = true;
                 let sdp = b.sdp.ok_or_else(|| Error::Invalid("answer без SDP".into()))?;
                 c.pc.set_remote_description(RTCSessionDescription::answer(sdp).map_err(net_err)?).await.map_err(net_err)
             }
@@ -1167,6 +1202,14 @@ async fn send_task(
             .map_err(|_| "канал файла закрыт".to_owned())?;
         let mut n = 0u64;
         while let Some((i, sealed)) = reader.next_chunk().map_err(|e| e.to_string())? {
+            // Пауза, пока в канале больше 1 МиБ неподтверждённых данных, — до 256 КиБ. Счётчик опрашивается
+            // сам: в webrtc-rs 0.21 уведомления о свободном месте в канале, открытом отвечающей стороной,
+            // приходили с опозданием до секунды, и скорость падала до ~1 МБ/с.
+            if dc.outstanding_bytes().await.map_err(|e| format!("канал: {e}"))? > BUFFER_HIGH {
+                while dc.outstanding_bytes().await.map_err(|e| format!("канал: {e}"))? > BUFFER_LOW {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }
             let frame = encode_chunk_frame(i, &sealed);
             dc.send(BytesMut::from(&frame[..])).await.map_err(|e| format!("канал: {e}"))?;
             n += 1;
