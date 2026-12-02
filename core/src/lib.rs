@@ -12,21 +12,28 @@
 //! - [`state`] — шифрование состояния аккаунта, которое хранится на сервере;
 //! - [`link`] — добавление нового устройства через QR-код (ECIES);
 //! - [`store`] — зашифрованная локальная база (SQLCipher) и автоочистка истории;
-//! - [`keystore`] — защита ключа базы средствами ОС.
+//! - [`keystore`] — защита ключа базы средствами ОС;
+//! - [`p2p`] — сигнализация WebRTC и формат данных в каналах прямого соединения;
+//! - [`transfer`] — передача файла с диска на диск с продолжением после обрыва;
+//! - [`client`] — связь с сервером-координатором (HTTPS, WebSocket, проверка сертификата).
 //!
 //! Собственных криптографических алгоритмов здесь нет: Olm и ECIES — из vodozemac,
 //! AES-GCM, SHA-256, HKDF, Argon2id — из RustCrypto, шифрование базы — SQLCipher.
 
 pub mod account;
+#[cfg(feature = "net")]
+pub mod client;
 pub mod device;
 pub mod envelope;
 pub mod files;
 pub mod keystore;
 pub mod link;
+pub mod p2p;
 pub mod safety;
 pub mod sessions;
 pub mod state;
 pub mod store;
+pub mod transfer;
 pub mod trust;
 pub mod util;
 
@@ -66,6 +73,10 @@ pub enum Error {
     Keystore(String),
     #[error("ввод-вывод: {0}")]
     Io(#[from] std::io::Error),
+    #[error("сеть: {0}")]
+    Net(String),
+    #[error("сервер: {message} ({code})")]
+    Api { code: String, message: String },
 }
 
 impl From<rusqlite::Error> for Error {

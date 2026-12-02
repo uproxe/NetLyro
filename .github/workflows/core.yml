@@ -38,6 +38,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+          cache-on-failure: true
       - name: Версии
         run: rustc --version && cargo --version
       - name: Форматирование
@@ -45,7 +46,7 @@ jobs:
       - name: Зависимости (Cargo.lock)
         run: cargo fetch --locked
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
@@ -69,6 +70,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+          cache-on-failure: true
       - name: Perl для сборки OpenSSL (Windows)
         if: matrix.name == 'Windows'
         shell: bash
@@ -120,6 +122,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+          cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk

@@ -1,0 +1,20 @@
+[package]
+name = "netlyro-peer"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+description = "Тестовый клиент NetLyro без интерфейса: проверка прямых соединений, TURN и передачи файлов в CI"
+
+[dependencies]
+netlyro-core = { path = ".." }
+# WebRTC на Rust — только для тестового клиента; настоящие клиенты используют libwebrtc (flutter_webrtc)
+webrtc = "0.21"
+rtc = { version = "0.21", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net"] }
+bytes = "1"
+serde_json = "1"
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+zeroize = "1"
