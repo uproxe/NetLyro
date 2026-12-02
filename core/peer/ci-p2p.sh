@@ -103,6 +103,9 @@ setup_net() {
 # ---------- сервер ----------
 
 start_server() {
+  # Очередь UDP-сокетов до 4 МБ — так настроит систему установщик (этап 7): TURN на слабом VPS
+  # не теряет пакеты, пока ждёт процессора.
+  sysctl -qw net.core.rmem_max=4194304 net.core.wmem_max=4194304
   ip netns exec srv "$SRV" setup -data "$NL/srv" -yes -host 11.0.0.1 -listen 11.0.0.1:8443 -tls self \
     -registration open -admin admin -turn builtin -turn-public-ip 11.0.0.1
   systemd-run --unit=nlp2p -p CPUQuota=35% -p MemoryMax=512M -E GOMEMLIMIT=64MiB \
@@ -135,6 +138,12 @@ def rss():
     for l in open(f"/proc/{pid}/status"):
         if l.startswith("VmRSS:"):
             return int(l.split()[1]) / 1024
+def udp_drops():
+    # /proc/<pid>/net/snmp — счётчики сетевого пространства сервера
+    rows = [l.split() for l in open(f"/proc/{pid}/net/snmp") if l.startswith("Udp:")]
+    h, v = rows[0], rows[1]
+    return int(v[h.index("RcvbufErrors")]) + int(v[h.index("SndbufErrors")])
+drops0 = udp_drops()
 samples, prev, t0 = [], cpu(), time.time()
 while os.path.exists(flag):
     time.sleep(1)
@@ -143,7 +152,8 @@ while os.path.exists(flag):
     prev = c
 json.dump({"seconds": round(time.time() - t0), "cpu_avg": round(sum(s["cpu"] for s in samples) / max(len(samples), 1), 1),
            "cpu_max": round(max([s["cpu"] for s in samples] or [0]), 1),
-           "rss_max_mb": round(max([s["rss"] for s in samples] or [0]), 1)}, open(out, "w"))
+           "rss_max_mb": round(max([s["rss"] for s in samples] or [0]), 1),
+           "udp_queue_drops": udp_drops() - drops0}, open(out, "w"))
 PY
   SAMPLER=$!
 }
@@ -299,7 +309,8 @@ for name, f in rows:
 s = load("3-server.json")
 if s:
     print(f"\nСервер во время сценария 3 (TURN, 35 % ядра, 512 МБ): процессор в среднем {s['cpu_avg']} %, "
-          f"максимум {s['cpu_max']} %, память до {s['rss_max_mb']} МБ, {s['seconds']} с.")
+          f"максимум {s['cpu_max']} %, память до {s['rss_max_mb']} МБ, {s['seconds']} с, "
+          f"потеряно пакетов в очередях UDP-сокетов сервера: {s.get('udp_queue_drops', '?')}.")
 PY
 }
 
