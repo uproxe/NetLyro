@@ -58,10 +58,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: Linux, os: ubuntu-24.04 }
-          - { name: Windows, os: windows-2025 }
-          - { name: macOS, os: macos-15 }
+        # В dev — только Linux; Windows и macOS (их минуты дороже) — для main и запуска вручную.
+        include: ${{ fromJSON((github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '[{"name":"Linux","os":"ubuntu-24.04"},{"name":"Windows","os":"windows-2025"},{"name":"macOS","os":"macos-15"}]' || '[{"name":"Linux","os":"ubuntu-24.04"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

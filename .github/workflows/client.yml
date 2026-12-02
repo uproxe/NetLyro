@@ -139,6 +139,8 @@ jobs:
 
   android:
     name: Android (APK)
+    # Дорогие сборщики (macOS ×10, Windows ×2 минут) — для main и запуска вручную; в dev — Linux и проверки.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -279,6 +281,8 @@ jobs:
 
   windows:
     name: Windows (x64)
+    # Дорогие сборщики (macOS ×10, Windows ×2 минут) — для main и запуска вручную; в dev — Linux и проверки.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -325,6 +329,8 @@ jobs:
 
   macos:
     name: macOS (Apple Silicon и Intel)
+    # Дорогие сборщики (macOS ×10, Windows ×2 минут) — для main и запуска вручную; в dev — Linux и проверки.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
