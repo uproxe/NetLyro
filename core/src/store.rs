@@ -142,7 +142,7 @@ impl Store {
     }
 
     fn init(conn: Connection, key: &[u8; 32], wal: bool) -> Result<Self> {
-        conn.execute_batch(&format!("PRAGMA key = {};", key_pragma(key).as_str()))?;
+        conn.execute_batch(&Zeroizing::new(format!("PRAGMA key = {};", key_pragma(key).as_str())))?;
         // Проверка ключа: с неверным ключом SQLCipher не может прочитать первую страницу.
         if conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_err() {
             return Err(Error::DbKey);
@@ -167,7 +167,7 @@ impl Store {
         if wal {
             self.conn.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
         }
-        self.conn.execute_batch(&format!("PRAGMA rekey = {};", key_pragma(new_key).as_str()))?;
+        self.conn.execute_batch(&Zeroizing::new(format!("PRAGMA rekey = {};", key_pragma(new_key).as_str())))?;
         if wal {
             self.conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
         }

@@ -279,3 +279,42 @@ fn одноразовые_ключи_и_резервный() {
     let w = a.sessions.encrypt(&parse(&b.id.curve_b64()), b"x").unwrap();
     assert_eq!(b.sessions.decrypt(&mut b.id, &parse(&a.id.curve_b64()), &w).unwrap(), b"x");
 }
+
+#[test]
+fn подмена_сигнализации_сервером() {
+    // Сервер хочет встать посередине звонка: создаёт своё устройство, берёт одноразовый ключ Боба
+    // и шлёт ему offer со своим отпечатком DTLS «от имени» устройства Алисы.
+    let alice = User::new("alice", 1);
+    let mut bob = User::new("bob", 1);
+    let mut eve = Dev::new();
+    let otk = bob.devs[0].id.one_time_keys_to_upload(0)[0].key.clone();
+    bob.devs[0].id.mark_published();
+    let bob_curve = parse(&bob.devs[0].id.curve_b64());
+    eve.sessions.create_outbound(&eve.id, &bob_curve, &otk).unwrap();
+    let now = now_ms();
+    let sdp = "v=0\r\na=fingerprint:sha-256 EV:E0:00\r\n";
+    let env = Envelope::new(
+        "alice",
+        &alice.devs[0].id.id,
+        "bob",
+        &bob.devs[0].id.id,
+        now,
+        kind::RTC_OFFER,
+        json!({"sdp": sdp}),
+    );
+    let w = seal(&mut eve.sessions, &bob.devs[0].listed(), &env).unwrap();
+    // Боб расшифровывает ключом устройства Алисы из подписанного списка — не выходит.
+    let r = recv(&mut bob, 0, &alice, 0, &w, now);
+    assert!(matches!(r, Err(Error::Decrypt(_))), "{r:?}");
+
+    // Настоящий offer Алисы проходит, и отпечаток DTLS берётся из него.
+    let mut alice = alice;
+    let otk = bob.devs[0].id.one_time_keys_to_upload(0)[0].key.clone();
+    bob.devs[0].id.mark_published();
+    alice.devs[0].sessions.create_outbound(&alice.devs[0].id, &bob_curve, &otk).unwrap();
+    let real = "v=0\r\na=fingerprint:sha-256 AA:BB:CC\r\n";
+    let (_, w) = send(&mut alice, 0, &bob, 0, kind::RTC_OFFER, json!({"sdp": real}), now);
+    let got = recv(&mut bob, 0, &alice, 0, &w, now).unwrap();
+    let fp = netlyro_core::envelope::sdp_fingerprint(got.body["sdp"].as_str().unwrap());
+    assert_eq!(fp.as_deref(), Some("sha-256 AA:BB:CC"));
+}

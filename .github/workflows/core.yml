@@ -43,9 +43,7 @@ jobs:
       - name: Форматирование
         run: cargo fmt --check
       - name: Зависимости (Cargo.lock)
-        run: |
-          [ -f Cargo.lock ] || cargo generate-lockfile
-          echo "----- Cargo.lock -----"; cat Cargo.lock; echo "----- конец Cargo.lock -----"
+        run: cargo fetch --locked
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - uses: taiki-e/install-action@v2
@@ -53,10 +51,6 @@ jobs:
           tool: cargo-audit
       - name: Известные уязвимости в зависимостях
         run: cargo audit
-      - uses: actions/upload-artifact@v5
-        with:
-          name: cargo-lock
-          path: core/Cargo.lock
 
   test:
     name: Тесты — ${{ matrix.name }}
@@ -84,7 +78,7 @@ jobs:
         shell: bash
         env:
           NETLYRO_TEST_KEYCHAIN: ${{ matrix.name == 'macOS' && '1' || '' }}
-        run: cargo test --release
+        run: cargo test --release --locked
 
       - name: Secret Service (GNOME Keyring в отдельном сеансе D-Bus)
         if: matrix.name == 'Linux'
@@ -133,4 +127,4 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
           echo "NDK: $ANDROID_NDK_HOME"
-          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 build --release
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 build --release --locked
