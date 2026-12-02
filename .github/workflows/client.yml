@@ -113,9 +113,19 @@ jobs:
               --download $NL/alice-dl --timeout 300 --report $NL/alice.json > $NL/alice.out 2> $NL/alice.log
           ) &
           PEER=$!
-          xvfb-run -a flutter test integration_test/p2p_test.dart -d linux \
+          set +e
+          xvfb-run -a flutter test integration_test/p2p_test.dart -d linux --reporter expanded -v \
             --dart-define=NETLYRO_FFI=$NL/libnetlyro_ffi.so --dart-define=SERVER=$IP:8443 --dart-define=FP="$FP" \
-            --dart-define=READY=$NL/bob.ready --dart-define=EXPECT_SHA=$SHA --dart-define=RESULT=$NL/app.json
+            --dart-define=READY=$NL/bob.ready --dart-define=EXPECT_SHA=$SHA --dart-define=RESULT=$NL/app.json \
+            --dart-define=STEPS=$NL/steps.log > $NL/flutter.log 2>&1
+          APP=$?
+          set -e
+          echo "----- ход испытания в приложении"; cat $NL/steps.log || true
+          if [ $APP -ne 0 ] || [ ! -f $NL/app.json ]; then
+            echo "----- flutter test (конец)"; grep -v "^\[ *+[0-9]* ms\] \(executing\|Exit code\|<- \|-> \)" $NL/flutter.log | tail -150
+            kill $PEER 2>/dev/null || true
+            exit 1
+          fi
           wait $PEER
           echo "----- приложение"; cat $NL/app.json
           echo "----- тестовый клиент"; cat $NL/alice.json

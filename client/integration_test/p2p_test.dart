@@ -18,6 +18,14 @@ const fp = String.fromEnvironment('FP');
 const readyFile = String.fromEnvironment('READY');
 const expectSha = String.fromEnvironment('EXPECT_SHA');
 const resultFile = String.fromEnvironment('RESULT');
+const stepsFile = String.fromEnvironment('STEPS');
+
+/// Ход испытания — в файл (вывод приложения при `flutter test -d linux` не всегда виден).
+void step(String s) {
+  final line = '${DateTime.now().toIso8601String()} $s\n';
+  stderr.write(line);
+  if (stepsFile.isNotEmpty) File(stepsFile).writeAsStringSync(line, mode: FileMode.append, flush: true);
+}
 
 Future<T> waitFor<T>(String what, Future<T?> Function() f, {Duration limit = const Duration(seconds: 240)}) async {
   final until = DateTime.now().add(limit);
@@ -43,8 +51,9 @@ void main() {
     e.rtc = RtcHost(e);
     // Ход соединения — в журнал испытания.
     final sub = e.events.where((v) => v['e'] == 'peer' || v['e'] == 'sync').listen((v) {
-      stderr.writeln('событие: ${jsonEncode(v)}');
+      step('событие: ${jsonEncode(v)}');
     });
+    step('запуск движка');
     e.start({
       'data_dir': '${dir.path}/data',
       'download_dir': '${dir.path}/dl',
@@ -52,9 +61,11 @@ void main() {
       'platform': 'linux',
       'key': {'type': 'passphrase', 'value': 'пароль базы для испытания'},
     });
+    step('регистрация bob');
     await e.req('account.create', {'server': server, 'fp': fp, 'login': 'bob', 'password': 'пароль-испытания'});
     await waitFor('связь с сервером', () async => (await e.reqMap('state'))['connected'] == true ? true : null);
     await File(readyFile).writeAsString('ok');
+    step('связь есть, bob готов');
 
     await waitFor('контакт alice', () async {
       try {
@@ -63,6 +74,7 @@ void main() {
         return null;
       }
     });
+    step('контакт alice добавлен');
     for (var i = 1; i <= 3; i++) {
       await e.req('messages.send', {'chat': 'alice', 'text': 'из приложения $i'});
     }
@@ -74,6 +86,7 @@ void main() {
       final m = (await msgs()).where((m) => m['kind'] == 'file' && m['outgoing'] == false).toList();
       return m.isEmpty ? null : m.first;
     });
+    step('предложение файла получено');
     final fileId = offer['file']['id'];
     final size = (offer['file']['size'] as num).toInt();
     final t0 = DateTime.now();
@@ -85,6 +98,7 @@ void main() {
       return st == 'done' ? m : null;
     });
     final secs = DateTime.now().difference(t0).inMilliseconds / 1000;
+    step('файл принят за $secs с');
     final path = '${done['file']['path']}';
     expect(await sha256(path), expectSha, reason: 'SHA-256 принятого файла');
 
@@ -98,6 +112,7 @@ void main() {
           .toList();
       return m.length >= 3 ? m : null;
     });
+    step('сообщения получены и доставлены');
     final conns = await e.reqList('debug.connections');
 
     final result = {
@@ -114,5 +129,6 @@ void main() {
     await Future<void>.delayed(const Duration(seconds: 4));
     await sub.cancel();
     e.stop();
+    step('готово');
   }, timeout: const Timeout(Duration(minutes: 6)));
 }
