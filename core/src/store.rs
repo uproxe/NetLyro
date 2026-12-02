@@ -39,7 +39,7 @@ pub enum MsgStatus {
 }
 
 impl MsgStatus {
-    fn from_i64(v: i64) -> Self {
+    pub fn from_i64(v: i64) -> Self {
         match v {
             1 => Self::Sent,
             2 => Self::Delivered,
@@ -156,7 +156,17 @@ impl Store {
             conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
         }
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self { conn })
+    }
+
+    /// Соединение с базой — для запросов движка (`crate::engine`).
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
     }
 
     /// Сменить ключ базы (например, при переходе на другое хранилище ключей).
@@ -384,6 +394,82 @@ impl Store {
         let s: String = self.conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
         Ok(s == "ok")
     }
+}
+
+/// Версии схемы. 1 — исходная (этап 3), 2 — движок мессенджера (этап 5).
+const SCHEMA_VERSION: i64 = 2;
+
+const MIGRATE_V2: &str = "
+ALTER TABLE contacts ADD COLUMN user_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE messages ADD COLUMN lamport INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN edited_at INTEGER;
+CREATE INDEX IF NOT EXISTS messages_order ON messages(chat, lamport, ts);
+CREATE TABLE IF NOT EXISTS journal(
+  source TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  msg_id TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL,
+  PRIMARY KEY(source, seq)
+);
+CREATE INDEX IF NOT EXISTS journal_msg ON journal(msg_id);
+CREATE TABLE IF NOT EXISTS pending(
+  rid TEXT PRIMARY KEY,
+  to_user TEXT NOT NULL,
+  to_device TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  body TEXT NOT NULL,
+  msg_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pending_device ON pending(to_device, created_at);
+CREATE TABLE IF NOT EXISTS files(
+  id TEXT PRIMARY KEY,
+  chat TEXT NOT NULL,
+  msg_id TEXT NOT NULL,
+  outgoing INTEGER NOT NULL,
+  offer TEXT NOT NULL,
+  peer TEXT NOT NULL DEFAULT '',
+  path TEXT NOT NULL DEFAULT '',
+  stamp TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tombstones(
+  id TEXT PRIMARY KEY,
+  at INTEGER NOT NULL
+);
+";
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if v >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    if v < 2 {
+        // Новая база: столбцы могли уже появиться — добавляем только недостающие.
+        let has = |table: &str, col: &str| -> Result<bool> {
+            let mut st = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+            let names = st.query_map([], |r| r.get::<_, String>(1))?.collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(names.iter().any(|n| n == col))
+        };
+        for stmt in MIGRATE_V2.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(rest) = stmt.strip_prefix("ALTER TABLE ") {
+                let mut w = rest.split_whitespace();
+                let table = w.next().unwrap_or_default();
+                let col = w.nth(2).unwrap_or_default();
+                if has(table, col)? {
+                    continue;
+                }
+            }
+            conn.execute_batch(stmt)?;
+        }
+    }
+    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    Ok(())
 }
 
 const SELECT_MSG: &str = "SELECT id, chat, sender, sender_device, outgoing, ts, received_at, kind, body, status, delivered_at, read_at FROM messages";
