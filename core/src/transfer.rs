@@ -167,7 +167,8 @@ impl IncomingFile {
         let mut buf = vec![0u8; 256 * 1024];
         let mut left = keep;
         while left > 0 {
-            let n = file.read(&mut buf[..(left.min(buf.len() as u64) as usize)])?;
+            let want = left.min(buf.len() as u64) as usize;
+            let n = file.read(&mut buf[..want])?;
             if n == 0 {
                 return Err(Error::Invalid(".part короче ожидаемого".into()));
             }
