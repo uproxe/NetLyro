@@ -1,26 +1,40 @@
-//! netlyro-peer — тестовый клиент без интерфейса.
+//! netlyro-peer — тестовый клиент без интерфейса на движке ядра (тот же код, что в приложениях;
+//! WebRTC — webrtc-rs вместо libwebrtc).
 //!
-//! Нужен, чтобы в CI проверить настоящую связку: сервер-координатор, Olm, сигнализацию,
-//! WebRTC напрямую и через TURN, передачу файла 1 ГБ и продолжение после обрыва.
+//! Нужен, чтобы в CI проверить настоящую связку: сервер-координатор, Olm, сигнализацию, WebRTC
+//! напрямую и через TURN, передачу файла 1 ГБ с продолжением после обрыва, добавление устройства
+//! и синхронизацию своих устройств.
 //!
 //! ```text
-//! netlyro-peer register --server HOST:PORT [--fp ОТПЕЧАТОК] --data КАТАЛОГ --login ЛОГИН --password ПАРОЛЬ
-//! netlyro-peer run --server HOST:PORT [--fp ОТПЕЧАТОК] --data КАТАЛОГ --password ПАРОЛЬ --peer ЛОГИН
-//!     [--send-messages N] [--expect-messages N] [--send-file ПУТЬ] [--expect-file --download КАТАЛОГ]
+//! netlyro-peer register --server HOST:PORT [--fp ОТПЕЧАТОК] --data КАТАЛОГ --login ЛОГИН --password ПАРОЛЬ [--name ИМЯ]
+//! netlyro-peer run --server HOST:PORT --data КАТАЛОГ --password ПАРОЛЬ --peer ЛОГИН [--download КАТАЛОГ]
+//!     [--send-messages N [--tag МЕТКА]] [--expect-messages N [--expect-tag МЕТКА]]
+//!     [--expect-own N --own-tag МЕТКА] [--send-file ПУТЬ] [--expect-file]
+//!     [--approve-qr ФАЙЛ --approve-code ФАЙЛ] [--stop-file ФАЙЛ]
 //!     [--bind IP] [--relay-only] [--timeout СЕКУНДЫ] [--report ФАЙЛ.json]
+//! netlyro-peer link --server HOST:PORT [--fp ОТПЕЧАТОК] --data КАТАЛОГ --login ЛОГИН --password ПАРОЛЬ
+//!     --qr-file ФАЙЛ --code-file ФАЙЛ --peer ЛОГИН [--expect-history N] [--report ФАЙЛ.json]
 //! ```
 
-mod engine;
-mod profile;
+mod app;
+mod host;
 
 use std::collections::HashMap;
+use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use netlyro_core::client::{DeviceInfo, Server};
+use netlyro_core::client::Server;
+use netlyro_core::util::now_ms;
 
-use crate::engine::{Engine, Opts};
-use crate::profile::Profile;
+use crate::app::{Client, LinkOpts, Opts};
+
+/// Журнал в stderr с временем.
+pub fn log(s: impl AsRef<str>) {
+    let ms = now_ms();
+    let t = format!("{:02}:{:02}:{:02}.{:03}", (ms / 3_600_000) % 24, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000);
+    eprintln!("[{t}] {}", s.as_ref());
+}
 
 struct Args {
     cmd: String,
@@ -30,7 +44,7 @@ struct Args {
 impl Args {
     fn parse() -> Result<Self, String> {
         let mut it = std::env::args().skip(1);
-        let cmd = it.next().ok_or("нет команды (register или run)")?;
+        let cmd = it.next().ok_or("нет команды (register, run или link)")?;
         let mut kv = HashMap::new();
         let rest: Vec<String> = it.collect();
         let mut i = 0;
@@ -58,6 +72,25 @@ impl Args {
     fn num(&self, k: &str, def: u64) -> Result<u64, String> {
         self.get(k).map(|v| v.parse().map_err(|_| format!("--{k}: нужно число"))).unwrap_or(Ok(def))
     }
+
+    fn path(&self, k: &str) -> Option<PathBuf> {
+        self.get(k).map(PathBuf::from)
+    }
+}
+
+/// Локальный адрес, через который идёт трафик к серверу (сам UDP-пакет не отправляется).
+fn local_ip_towards(host: &str) -> Option<IpAddr> {
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect((host, 3478)).ok()?;
+    s.local_addr().ok().map(|a| a.ip())
+}
+
+fn write_report(a: &Args, json: &str) -> Result<(), String> {
+    println!("{json}");
+    if let Some(p) = a.get("report") {
+        std::fs::write(p, json).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -74,43 +107,61 @@ async fn main() {
 
 async fn real_main() -> Result<i32, String> {
     let a = Args::parse()?;
-    let server = Server::new(a.need("server")?, a.get("fp")).map_err(|e| e.to_string())?;
+    let server_addr = a.need("server")?.to_owned();
+    let fp = a.get("fp").unwrap_or_default().to_owned();
+    let server = Server::new(&server_addr, Some(fp.as_str()).filter(|f| !f.is_empty())).map_err(|e| e.to_string())?;
     let dir = PathBuf::from(a.need("data")?);
     let password = a.need("password")?.to_owned();
+    let name = a.get("name").unwrap_or("Тестовый клиент").to_owned();
+    let download = a.path("download").unwrap_or_else(|| dir.join("download"));
+    let bind = match a.get("bind") {
+        Some(b) => b.parse().map_err(|_| "--bind: нужен IP-адрес".to_owned())?,
+        None => local_ip_towards(server.host()).ok_or("не найден локальный адрес")?,
+    };
+    let relay_only = a.get("relay-only").is_some();
+    let timeout = Duration::from_secs(a.num("timeout", 600)?);
+    let client = Client::start(&dir, &download, &password, &name, bind, relay_only)?;
     match a.cmd.as_str() {
         "register" => {
-            let login = a.need("login")?;
-            let prof = Profile::create(&dir, &password, login).map_err(|e| e.to_string())?;
-            let info = DeviceInfo::this_platform(a.get("name").unwrap_or("Тестовый клиент"));
-            let s = server
-                .register(login, &password, a.get("invite"), &prof.account, &prof.dev, &info)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut prof = prof;
-            prof.set_user_id(&s.user_id).map_err(|e| e.to_string())?;
-            println!("зарегистрирован {} ({}), устройство {}", s.login, s.user_id, s.device_id);
+            app::register(client, &server_addr, &fp, a.need("login")?, &password, &name).await?;
             Ok(0)
         }
         "run" => {
-            let prof = Profile::open(&dir, &password).map_err(|e| e.to_string())?;
-            let opts = Opts {
+            let o = Opts {
                 peer: a.need("peer")?.to_owned(),
+                password: password.clone(),
                 send_messages: a.num("send-messages", 0)? as u32,
+                tag: a.get("tag").unwrap_or("сообщение").to_owned(),
                 expect_messages: a.num("expect-messages", 0)? as u32,
-                send_file: a.get("send-file").map(PathBuf::from),
+                expect_tag: a.get("expect-tag").unwrap_or_default().to_owned(),
+                expect_own: a.num("expect-own", 0)? as u32,
+                own_tag: a.get("own-tag").unwrap_or_default().to_owned(),
+                send_file: a.path("send-file"),
                 expect_file: a.get("expect-file").is_some(),
-                download: a.get("download").map(PathBuf::from).unwrap_or_else(|| dir.join("download")),
-                bind: a.get("bind").map(|b| b.parse().map_err(|_| "--bind: нужен IP-адрес".to_owned())).transpose()?,
-                relay_only: a.get("relay-only").is_some(),
-                timeout: Duration::from_secs(a.num("timeout", 600)?),
+                approve_qr: a.path("approve-qr"),
+                approve_code: a.path("approve-code"),
+                stop_file: a.path("stop-file"),
+                timeout,
             };
-            let engine = Engine::start(prof, server, &password, opts).await.map_err(|e| e.to_string())?;
-            let report = engine.run().await;
-            let json = serde_json::to_string_pretty(&report).unwrap_or_default();
-            println!("{json}");
-            if let Some(p) = a.get("report") {
-                std::fs::write(p, &json).map_err(|e| e.to_string())?;
-            }
+            let report = app::run(client, &dir, o).await;
+            write_report(&a, &serde_json::to_string_pretty(&report).unwrap_or_default())?;
+            Ok(if report.ok { 0 } else { 1 })
+        }
+        "link" => {
+            let o = LinkOpts {
+                server: server_addr.clone(),
+                fp,
+                login: a.need("login")?.to_owned(),
+                password: password.clone(),
+                name,
+                qr_file: a.path("qr-file").ok_or("не задан --qr-file")?,
+                code_file: a.path("code-file").ok_or("не задан --code-file")?,
+                peer: a.need("peer")?.to_owned(),
+                expect_history: a.num("expect-history", 0)? as u32,
+                timeout,
+            };
+            let report = app::link(client, o).await;
+            write_report(&a, &serde_json::to_string_pretty(&report).unwrap_or_default())?;
             Ok(if report.ok { 0 } else { 1 })
         }
         other => Err(format!("неизвестная команда {other}")),

@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Доводка платформенных папок, созданных `flutter create`, под NetLyro.
+
+Платформенные папки не хранятся в репозитории: CI создаёт их свежей версией Flutter и вносит
+сюда только то, что отличает NetLyro (название, разрешения, ключ базы на Android, песочница macOS).
+
+    python tool/prepare.py android|linux|windows|macos
+"""
+
+import pathlib
+import re
+import shutil
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+PLAT = ROOT / "platform"
+NAME = "NetLyro"
+
+
+def patch(path: pathlib.Path, pairs, required=True):
+    s = path.read_text(encoding="utf-8")
+    for old, new in pairs:
+        if old not in s:
+            if required:
+                sys.exit(f"{path}: не найдено «{old[:60]}» — шаблон Flutter изменился")
+            continue
+        s = s.replace(old, new)
+    path.write_text(s, encoding="utf-8")
+
+
+def android():
+    app = ROOT / "android" / "app"
+    kt = app / "src" / "main" / "kotlin" / "io" / "github" / "uproxe" / "netlyro"
+    for old in (app / "src" / "main" / "kotlin").rglob("MainActivity.*"):
+        old.unlink()
+    for old in (app / "src" / "main").rglob("java/**/MainActivity.java"):
+        old.unlink()
+    kt.mkdir(parents=True, exist_ok=True)
+    shutil.copy(PLAT / "android" / "MainActivity.kt", kt / "MainActivity.kt")
+    xml = app / "src" / "main" / "res" / "xml"
+    xml.mkdir(parents=True, exist_ok=True)
+    shutil.copy(PLAT / "android" / "file_paths.xml", xml / "file_paths.xml")
+
+    manifest = app / "src" / "main" / "AndroidManifest.xml"
+    patch(manifest, [
+        ('<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+         '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+         '    <uses-permission android:name="android.permission.INTERNET"/>\n'
+         '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n'
+         '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>\n'
+         '    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>'),
+        ('android:label="netlyro"', f'android:label="{NAME}"'),
+        ('        <meta-data\n            android:name="flutterEmbedding"',
+         '        <provider\n'
+         '            android:name="androidx.core.content.FileProvider"\n'
+         '            android:authorities="${applicationId}.files"\n'
+         '            android:exported="false"\n'
+         '            android:grantUriPermissions="true">\n'
+         '            <meta-data\n'
+         '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
+         '                android:resource="@xml/file_paths" />\n'
+         '        </provider>\n'
+         '        <meta-data\n            android:name="flutterEmbedding"'),
+    ])
+
+    gradle = app / "build.gradle.kts"
+    s = gradle.read_text(encoding="utf-8")
+    s, n = re.subn(r"minSdk = [^\n]+", "minSdk = 26", s)
+    if n != 1:
+        sys.exit("build.gradle.kts: не найден minSdk")
+    s += '\ndependencies {\n    implementation("androidx.core:core:1.16.0")\n}\n'
+    gradle.write_text(s, encoding="utf-8")
+
+
+def linux():
+    patch(ROOT / "linux" / "runner" / "my_application.cc", [('"netlyro"', f'"{NAME}"')])
+
+
+def windows():
+    patch(ROOT / "windows" / "runner" / "main.cpp", [('L"netlyro"', f'L"{NAME}"')])
+    patch(ROOT / "windows" / "runner" / "Runner.rc", [
+        ('VALUE "FileDescription", "netlyro"', f'VALUE "FileDescription", "{NAME}"'),
+        ('VALUE "ProductName", "netlyro"', f'VALUE "ProductName", "{NAME}"'),
+    ])
+
+
+def macos():
+    runner = ROOT / "macos" / "Runner"
+    for f in ("Release.entitlements", "DebugProfile.entitlements"):
+        shutil.copy(PLAT / "macos" / f, runner / f)
+    patch(runner / "Configs" / "AppInfo.xcconfig", [("PRODUCT_NAME = netlyro", f"PRODUCT_NAME = {NAME}")])
+
+
+if __name__ == "__main__":
+    # Консоль Windows по умолчанию не в UTF-8 — русский текст иначе не выводится.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+    {"android": android, "linux": linux, "windows": windows, "macos": macos}[sys.argv[1]]()
+    print(f"платформа {sys.argv[1]}: готово")

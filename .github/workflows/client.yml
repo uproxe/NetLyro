@@ -1,0 +1,408 @@
+# Приложение NetLyro (Flutter + движок на Rust): сборка под Android, Linux, Windows и macOS.
+# Платформенные папки создаются свежим `flutter create` и дорабатываются client/tool/prepare.py;
+# библиотека движка (netlyro_ffi) собирается здесь же и кладётся рядом с приложением.
+name: Приложение
+run-name: Приложение — ${{ github.ref_name }}
+
+on:
+  push:
+    branches: [main, dev]
+    paths: ['client/**', 'core/**', 'branding/**', '.github/workflows/client.yml']
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: 'Сборщик macOS: macos-15 (Apple Silicon) или macos-15-intel — если у GitHub нет свободных Apple Silicon'
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  FLUTTER_CREATE: flutter create --org io.github.uproxe --project-name netlyro --no-pub
+
+jobs:
+  check:
+    name: Проверка кода Dart и моста
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Версии
+        run: flutter --version
+      - name: Зависимости
+        run: flutter pub get
+      - name: Анализ
+        run: flutter analyze --no-fatal-infos
+      - name: Тесты
+        run: flutter test
+      - name: Зафиксированные версии пакетов (pubspec.lock)
+        run: cat pubspec.lock
+
+  e2e:
+    name: Сквозная проверка — приложение ↔ тестовый клиент через libwebrtc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NL: /tmp/nle2e
+    steps:
+      - uses: actions/checkout@v5
+      - name: Пакеты для сборки
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev xvfb gdb \
+            pulseaudio pulseaudio-utils
+          # Звуковой сервер с «пустым» выходом: у машины сборки нет звуковой карты, а libwebrtc при создании
+          # соединения запускает модуль звука.
+          pulseaudio --start --exit-idle-time=-1 --daemonize=yes
+          pactl load-module module-null-sink sink_name=null
+          pactl info | head -5
+          # Дамп памяти при падении приложения — чтобы увидеть, где оно упало.
+          sudo sysctl -w kernel.core_pattern=/tmp/core.%e.%p
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: linux-e2e
+          cache-on-failure: true
+      - name: Сервер, движок, тестовый клиент
+        run: |
+          mkdir -p $NL
+          (cd server && CGO_ENABLED=0 go build -trimpath -o $NL/netlyro-server ./cmd/netlyro-server)
+          (cd core && cargo build --release --locked -p netlyro-ffi -p netlyro-peer)
+          cp core/target/release/netlyro-peer core/target/release/libnetlyro_ffi.so $NL/
+      - name: Сервер и собеседник alice
+        run: |
+          IP=$(hostname -I | awk '{print $1}')
+          echo "IP=$IP" >> "$GITHUB_ENV"
+          export NETLYRO_ADMIN_PASSWORD='очень-длинный-пароль-администратора'
+          $NL/netlyro-server setup -data $NL/srv -yes -host $IP -listen $IP:8443 -tls self \
+            -registration open -admin admin -turn builtin -turn-public-ip $IP
+          nohup $NL/netlyro-server -data $NL/srv > $NL/server.log 2>&1 &
+          for _ in $(seq 1 50); do
+            FP=$($NL/netlyro-server info -data $NL/srv 2>/dev/null | sed -n 's/^Отпечаток сертификата: //p') || true
+            if [ -n "$FP" ] && (exec 3<>/dev/tcp/$IP/8443) 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          echo "FP=$FP" >> "$GITHUB_ENV"
+          $NL/netlyro-peer register --server $IP:8443 --fp "$FP" --data $NL/alice --login alice --password 'пароль-испытания' --name alice
+          head -c $((64 * 1024 * 1024)) /dev/urandom > $NL/file.bin
+          echo "SHA=$(sha256sum < $NL/file.bin | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Приложение под Linux
+        working-directory: client
+        run: |
+          $FLUTTER_CREATE --platforms=linux .
+          rm -f test/widget_test.dart
+          python3 tool/prepare.py linux
+          flutter pub get
+      - name: Переписка и файл 64 МБ
+        working-directory: client
+        run: |
+          (
+            for _ in $(seq 1 600); do [ -f $NL/bob.ready ] && break; sleep 0.5; done
+            exec $NL/netlyro-peer run --server $IP:8443 --fp "$FP" --data $NL/alice --password 'пароль-испытания' \
+              --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --send-file $NL/file.bin \
+              --download $NL/alice-dl --timeout 300 --report $NL/alice.json > $NL/alice.out 2> $NL/alice.log
+          ) &
+          PEER=$!
+          set +e
+          ulimit -c unlimited
+          export NETLYRO_LOG=$NL/engine.log
+          xvfb-run -a flutter test integration_test/p2p_test.dart -d linux --reporter expanded -v \
+            --dart-define=NETLYRO_FFI=$NL/libnetlyro_ffi.so --dart-define=SERVER=$IP:8443 --dart-define=FP="$FP" \
+            --dart-define=READY=$NL/bob.ready --dart-define=EXPECT_SHA=$SHA --dart-define=RESULT=$NL/app.json \
+            --dart-define=STEPS=$NL/steps.log > $NL/flutter.log 2>&1
+          APP=$?
+          set -e
+          echo "----- ход испытания в приложении"; cat $NL/steps.log || true
+          echo "----- движок приложения"; tail -60 $NL/engine.log || true
+          if [ $APP -ne 0 ] || [ ! -f $NL/app.json ]; then
+            echo "----- flutter test (конец)"; tail -250 $NL/flutter.log
+            for c in /tmp/core.*; do
+              [ -f "$c" ] || continue
+              echo "----- дамп $c"
+              gdb -batch -ex bt build/linux/x64/debug/bundle/netlyro "$c" 2>&1 | grep -v "^\[New LWP\|^warning:" | tail -40
+            done
+            echo "----- приложение напрямую (вывод libwebrtc)"
+            timeout 60 xvfb-run -a build/linux/x64/debug/bundle/netlyro 2>&1 | grep -v "^$" | tail -60
+            kill $PEER 2>/dev/null || true
+            exit 1
+          fi
+          wait $PEER
+          echo "----- приложение"; cat $NL/app.json
+          echo "----- тестовый клиент"; cat $NL/alice.json
+      - name: Журналы
+        if: always()
+        run: |
+          echo "----- alice"; tail -80 $NL/alice.log || true
+          echo "----- сервер"; tail -40 $NL/server.log || true
+
+  android:
+    name: Android (APK)
+    # Дорогие сборщики (macOS ×10, Windows ×2 минут) — для main и запуска вручную; в dev — Linux и проверки.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Место на диске
+        run: |
+          # Движок под три архитектуры и две сборки Gradle не помещаются в свободное место по умолчанию.
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL \
+            /usr/local/lib/node_modules /usr/share/swift /usr/local/julia* /opt/microsoft /opt/google
+          df -h /
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: android
+          cache-on-failure: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      # Кэш Gradle: меньше скачиваний с Maven Central (бывает «429 Too Many Requests»).
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Платформенная папка
+        working-directory: client
+        run: |
+          $FLUTTER_CREATE --platforms=android .
+          rm -f test/widget_test.dart
+          python3 tool/prepare.py android
+      - name: Движок (arm64-v8a, armeabi-v7a, x86_64)
+        working-directory: core
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 \
+            -o ../client/android/app/src/main/jniLibs build --profile app --locked -p netlyro-ffi
+          ls -la ../client/android/app/src/main/jniLibs/*
+      - name: Значки и сборка
+        working-directory: client
+        run: |
+          flutter pub get
+          dart run flutter_launcher_icons -f tool/icons-android.yaml
+          # Повтор при сбое скачивания зависимостей Gradle.
+          flutter build apk --release --split-per-abi || { sleep 60; flutter build apk --release --split-per-abi; }
+          flutter build apk --release
+      - name: Подпись
+        working-directory: client
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS_SECRET: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          OUT=build/app/outputs/flutter-apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/sign.jks"
+            export KS_PASS="$KS_PASS_SECRET"
+            echo "подпись: выпускной ключ из секретов"
+          else
+            # Без секрета остаётся отладочная подпись Flutter: ключ свой у каждой сборки, поэтому новую
+            # тестовую версию придётся ставить после удаления старой.
+            echo "::warning::нет секрета ANDROID_KEYSTORE_B64 — APK подписаны отладочным ключом"
+          fi
+          VER=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
+          for f in app-release app-arm64-v8a-release app-armeabi-v7a-release app-x86_64-release; do
+            abi=${f#app-}; abi=${abi%-release}; [ "$abi" = release ] && abi=universal
+            dst="$RUNNER_TEMP/out/NetLyro-$VER-android-$abi.apk"
+            if [ -n "$KS_B64" ]; then
+              "$BT/apksigner" sign --ks "$RUNNER_TEMP/sign.jks" --ks-pass env:KS_PASS --ks-key-alias netlyro \
+                --key-pass env:KS_PASS --out "$dst" "$OUT/$f.apk"
+            else
+              cp "$OUT/$f.apk" "$dst"
+            fi
+          done
+          "$BT/apksigner" verify --print-certs "$RUNNER_TEMP/out/NetLyro-$VER-android-universal.apk" | head -5
+          rm -f "$RUNNER_TEMP/sign.jks"
+          ls -la "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: netlyro-android
+          path: ${{ runner.temp }}/out/*.apk
+          if-no-files-found: error
+
+  linux:
+    name: Linux (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Пакеты для сборки
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: linux-ffi
+          cache-on-failure: true
+      - name: Движок
+        working-directory: core
+        run: cargo build --profile app --locked -p netlyro-ffi
+      - name: Мост к движку (dart:ffi с настоящей библиотекой)
+        working-directory: client
+        run: |
+          flutter pub get
+          NETLYRO_FFI="$PWD/../core/target/app/libnetlyro_ffi.so" flutter test test/engine_test.dart
+      - name: Сборка
+        working-directory: client
+        run: |
+          $FLUTTER_CREATE --platforms=linux .
+          rm -f test/widget_test.dart
+          python3 tool/prepare.py linux
+          flutter pub get
+          flutter build linux --release
+          B=build/linux/x64/release/bundle
+          cp ../core/target/app/libnetlyro_ffi.so $B/lib/
+          VER=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
+          mkdir -p "$RUNNER_TEMP/out"
+          cp -r $B "$RUNNER_TEMP/NetLyro"
+          cp assets/icon.png "$RUNNER_TEMP/NetLyro/netlyro.png"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/out/NetLyro-$VER-linux-x64.tar.gz" NetLyro
+          ls -la "$RUNNER_TEMP/out"
+          ldd $B/lib/libnetlyro_ffi.so
+      - uses: actions/upload-artifact@v6
+        with:
+          name: netlyro-linux
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows (x64)
+    # Дорогие сборщики (macOS ×10, Windows ×2 минут) — для main и запуска вручную; в dev — Linux и проверки.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: windows-ffi
+          cache-on-failure: true
+      - name: Perl для сборки OpenSSL
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+      - name: Движок
+        working-directory: core
+        run: cargo build --profile app --locked -p netlyro-ffi
+      - name: Сборка
+        working-directory: client
+        run: |
+          $FLUTTER_CREATE --platforms=windows .
+          rm -f test/widget_test.dart
+          python tool/prepare.py windows
+          flutter pub get
+          dart run flutter_launcher_icons -f tool/icons-windows.yaml
+          flutter build windows --release
+          R=build/windows/x64/runner/Release
+          cp ../core/target/app/netlyro_ffi.dll $R/
+          VER=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
+          mkdir -p "$RUNNER_TEMP/out"
+          cp -r $R "$RUNNER_TEMP/NetLyro"
+          (cd "$RUNNER_TEMP" && 7z a -tzip -mx=9 "out/NetLyro-$VER-windows-x64.zip" NetLyro >/dev/null)
+          ls -la "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: netlyro-windows
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS (Apple Silicon и Intel)
+    # Дорогие сборщики (macOS ×10, Windows ×2 минут) — для main и запуска вручную; в dev — Linux и проверки.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ inputs.macos || 'macos-15' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: macos-ffi
+          cache-on-failure: true
+      - name: Движок (универсальная библиотека)
+        working-directory: core
+        run: |
+          export MACOSX_DEPLOYMENT_TARGET=10.15
+          cargo build --profile app --locked -p netlyro-ffi --target aarch64-apple-darwin
+          cargo build --profile app --locked -p netlyro-ffi --target x86_64-apple-darwin
+          lipo -create -output "$RUNNER_TEMP/libnetlyro_ffi.dylib" \
+            target/aarch64-apple-darwin/app/libnetlyro_ffi.dylib target/x86_64-apple-darwin/app/libnetlyro_ffi.dylib
+          install_name_tool -id @rpath/libnetlyro_ffi.dylib "$RUNNER_TEMP/libnetlyro_ffi.dylib"
+          lipo -info "$RUNNER_TEMP/libnetlyro_ffi.dylib"
+      - name: Сборка
+        working-directory: client
+        run: |
+          $FLUTTER_CREATE --platforms=macos .
+          rm -f test/widget_test.dart
+          python3 tool/prepare.py macos
+          flutter pub get
+          dart run flutter_launcher_icons -f tool/icons-macos.yaml
+          flutter build macos --release
+          APP=build/macos/Build/Products/Release/NetLyro.app
+          cp "$RUNNER_TEMP/libnetlyro_ffi.dylib" "$APP/Contents/Frameworks/"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          VER=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/dmg"
+          cp -R "$APP" "$RUNNER_TEMP/dmg/"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          hdiutil create -volname NetLyro -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/out/NetLyro-$VER-macos.dmg"
+          ls -la "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: netlyro-macos
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error

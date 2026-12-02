@@ -1,0 +1,14 @@
+# Платформенные папки создаёт CI (flutter create + tool/prepare.py)
+/android/
+/ios/
+/linux/
+/macos/
+/windows/
+/web/
+/build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.metadata
+*.iml
+.idea/

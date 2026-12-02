@@ -17,14 +17,20 @@ use crate::{Error, Result};
 
 /// Виды конвертов.
 pub mod kind {
-    /// Текстовое сообщение.
+    /// Сообщение: текст или предложение файла (ключ файла внутри).
     pub const MSG: &str = "msg";
-    /// Отметки «доставлено» и «прочитано».
-    pub const RECEIPT: &str = "receipt";
-    /// Предложение файла (ключ файла внутри).
-    pub const FILE_OFFER: &str = "file.offer";
-    /// Синхронизация между своими устройствами.
-    pub const SYNC: &str = "sync";
+    /// Подтверждение получения конвертов с `rid` («доставлено»).
+    pub const ACK: &str = "ack";
+    /// Прочитано.
+    pub const READ: &str = "read";
+    /// Правка своего непрочитанного сообщения и отказ получателя (уже прочитано).
+    pub const EDIT: &str = "edit";
+    pub const EDIT_REJECT: &str = "edit.reject";
+    /// Удаление своего сообщения у всех.
+    pub const DELETE: &str = "delete";
+    /// Синхронизация между своими устройствами: водяные знаки и пачки событий журнала.
+    pub const SYNC_HELLO: &str = "sync.hello";
+    pub const SYNC_EVENTS: &str = "sync.events";
     /// Сигнализация WebRTC: offer, answer, кандидаты ICE, сброс.
     pub const RTC_OFFER: &str = "rtc.offer";
     pub const RTC_ANSWER: &str = "rtc.answer";

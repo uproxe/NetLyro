@@ -1,0 +1,8 @@
+# Значок для Windows (flutter_launcher_icons).
+flutter_launcher_icons:
+  android: false
+  ios: false
+  windows:
+    generate: true
+    image_path: assets/icon.png
+    icon_size: 256

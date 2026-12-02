@@ -92,6 +92,7 @@ jobs:
   windows:
     name: Windows Server — тесты и служба
     needs: test
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:

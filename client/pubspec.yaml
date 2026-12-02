@@ -1,0 +1,36 @@
+name: netlyro
+description: "NetLyro — приватный мессенджер: сообщения и файлы напрямую между устройствами."
+publish_to: none
+version: 0.4.0+4
+
+environment:
+  sdk: ">=3.10.0 <4.0.0"
+  flutter: ">=3.38.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  # мост к движку на Rust
+  ffi: ^2.1.0
+  # соединения WebRTC (libwebrtc) — их делает движок, приложение только выполняет команды
+  flutter_webrtc: ^1.7.0
+  file_picker: ^13.4.0
+  emoji_picker_flutter: ^4.5.4
+  path_provider: ^2.1.0
+  url_launcher: ^6.3.0
+  qr_flutter: ^4.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icon_small.png
