@@ -8,7 +8,8 @@
 #     srv  11.0.0.1   — сервер NetLyro со встроенным TURN (systemd: 35 % ядра, 512 МБ, как слабый VPS)
 #     pubA 11.0.0.11, pubB 11.0.0.12 — клиенты с «белыми» адресами
 #     natA 11.0.0.21 ← lanA 10.1.0.2, natB 11.0.0.22 ← lanB 10.2.0.2 — клиенты за NAT
-#   NAT «конусный» — MASQUERADE (порт сохраняется, STUN помогает пробить NAT);
+#   NAT «конусный» — MASQUERADE (порт сохраняется, STUN помогает пробить NAT), непрошеные входящие
+#   отбрасываются, как на домашнем маршрутизаторе;
 #   NAT «симметричный» — MASQUERADE --random-fully (новый порт на каждого адресата, нужен TURN).
 #
 # Сценарии:
@@ -66,6 +67,10 @@ lan() { # маршрутизатор NAT, пространство клиент�
 nat_mode() { # cone | symmetric
   for n in natA natB; do
     ip netns exec "$n" iptables -t nat -F POSTROUTING
+    # Как у домашнего маршрутизатора: непрошеные входящие отбрасываются. Иначе Linux заводит запись
+    # conntrack на первый же «встречный» пакет собеседника, и при выходе NAT меняет порт — пробить NAT нельзя.
+    ip netns exec "$n" iptables -F INPUT
+    ip netns exec "$n" iptables -A INPUT -i wan0 -m conntrack --ctstate NEW -j DROP
     if [ "$1" = symmetric ]; then
       ip netns exec "$n" iptables -t nat -A POSTROUTING -o wan0 -j MASQUERADE --random-fully
     else
