@@ -57,7 +57,9 @@ jobs:
       - name: Пакеты для сборки
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev xvfb
+          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev xvfb gdb
+          # Дамп памяти при падении приложения — чтобы увидеть, где оно упало.
+          sudo sysctl -w kernel.core_pattern=/tmp/core.%e.%p
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.x'
@@ -114,6 +116,7 @@ jobs:
           ) &
           PEER=$!
           set +e
+          ulimit -c unlimited
           export NETLYRO_LOG=$NL/engine.log
           xvfb-run -a flutter test integration_test/p2p_test.dart -d linux --reporter expanded -v \
             --dart-define=NETLYRO_FFI=$NL/libnetlyro_ffi.so --dart-define=SERVER=$IP:8443 --dart-define=FP="$FP" \
@@ -124,7 +127,12 @@ jobs:
           echo "----- ход испытания в приложении"; cat $NL/steps.log || true
           echo "----- движок приложения"; tail -60 $NL/engine.log || true
           if [ $APP -ne 0 ] || [ ! -f $NL/app.json ]; then
-            echo "----- flutter test (конец)"; grep -v "^\[ *+[0-9]* ms\] \(executing\|Exit code\|<- \|-> \)" $NL/flutter.log | tail -150
+            echo "----- flutter test (конец)"; tail -250 $NL/flutter.log
+            for c in /tmp/core.*; do
+              [ -f "$c" ] || continue
+              echo "----- дамп $c"
+              gdb -batch -ex "thread apply all bt 25" build/linux/x64/debug/bundle/netlyro "$c" 2>&1 | grep -v "^\[New LWP\|^warning:" | head -200
+            done
             kill $PEER 2>/dev/null || true
             exit 1
           fi
@@ -170,6 +178,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-ndk
+      # Кэш Gradle: меньше скачиваний с Maven Central (бывает «429 Too Many Requests»).
+      - uses: gradle/actions/setup-gradle@v5
       - name: Платформенная папка
         working-directory: client
         run: |
@@ -188,7 +198,8 @@ jobs:
         run: |
           flutter pub get
           dart run flutter_launcher_icons -f tool/icons-android.yaml
-          flutter build apk --release --split-per-abi
+          # Повтор при сбое скачивания зависимостей Gradle.
+          flutter build apk --release --split-per-abi || { sleep 60; flutter build apk --release --split-per-abi; }
           flutter build apk --release
       - name: Подпись
         working-directory: client

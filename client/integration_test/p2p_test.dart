@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:netlyro/core/bridge.dart';
 import 'package:netlyro/core/rtc.dart';
@@ -46,6 +47,29 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('приложение ↔ тестовый клиент: сообщения и файл через libwebrtc', (tester) async {
+    // Сначала — сам flutter_webrtc, без движка: фабрика соединений, соединение, канал.
+    step('проба: соединение без серверов ICE');
+    final probe = await createPeerConnection({'iceServers': [], 'sdpSemantics': 'unified-plan'});
+    step('проба: соединение создано');
+    final ch = await probe.createDataChannel('msg', RTCDataChannelInit()
+      ..ordered = true
+      ..id = -1);
+    step('проба: канал создан (${ch.label})');
+    final offer = await probe.createOffer({});
+    await probe.setLocalDescription(offer);
+    step('проба: предложение ${offer.sdp?.length ?? 0} байт');
+    await probe.close();
+    step('проба: с сервером STUN');
+    final probe2 = await createPeerConnection({
+      'iceServers': [
+        {'urls': ['stun:$server']},
+      ],
+      'iceTransportPolicy': 'all',
+      'sdpSemantics': 'unified-plan',
+    });
+    await probe2.close();
+    step('проба пройдена');
+
     final dir = await Directory.systemTemp.createTemp('netlyro-e2e-');
     final e = Engine.I;
     e.rtc = RtcHost(e);
