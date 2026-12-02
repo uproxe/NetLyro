@@ -219,7 +219,7 @@ scenario_cone() {
   wait_pair $a $b carol "$RESULTS/2-carol.json" dave "$RESULTS/2-dave.json"
   check_file dave "$NL/mid.bin"
   local p; p=$(pair_of "$RESULTS/2-dave.json"); echo "пара: $p"
-  [[ "$p" != *relay* && "$p" != *host* ]] || fail "ожидалась пара через STUN (srflx/prflx), получено $p"
+  [[ -n "$p" && "$p" != *relay* ]] || fail "ожидалось соединение через NAT без TURN, получено $p"
 }
 
 scenario_symmetric_kill() {

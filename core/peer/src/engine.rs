@@ -575,7 +575,13 @@ impl Engine {
             RTCConfigurationBuilder::new().with_ice_servers(self.ice.clone()).with_ice_transport_policy(policy).build();
         // mDNS не нужен: адреса кандидатов передаются как есть (и в изолированных сетях CI нет
         // маршрута для многоадресной рассылки).
-        let settings = SettingEngineBuilder::new().with_multicast_dns_mode(MulticastDnsMode::Disabled).build();
+        // TURN — запасной путь: даём прямым парам и паре через STUN 5 секунд, прежде чем согласиться
+        // на ретрансляцию (по умолчанию в webrtc-rs — 2 секунды, и за NAT он нередко выбирает TURN раньше,
+        // чем успевает «пробиться» прямой путь).
+        let settings = SettingEngineBuilder::new()
+            .with_multicast_dns_mode(MulticastDnsMode::Disabled)
+            .with_relay_acceptance_min_wait(Some(Duration::from_secs(5)))
+            .build();
         let pc = PeerConnectionBuilder::new()
             .with_configuration(cfg)
             .with_setting_engine(settings)
@@ -641,6 +647,7 @@ impl Engine {
             Ev::Server(v) => self.on_server(v).await,
             Ev::Ice { dev, conn, cand } => {
                 if self.conns.get(&dev).is_some_and(|c| c.id == conn) {
+                    log(format!("свой кандидат: {}", short_candidate(&cand.candidate)));
                     self.send_signal(&dev, kind::RTC_ICE, &RtcBody::ice(&conn, cand)).await?;
                 }
                 Ok(())
@@ -859,6 +866,7 @@ impl Engine {
                     username_fragment: cand.username_fragment,
                     ..Default::default()
                 };
+                log(format!("кандидат собеседника: {}", short_candidate(&init.candidate)));
                 if let Err(e) = c.pc.add_ice_candidate(init).await {
                     log(format!("кандидат ICE не принят: {e}"));
                 }
@@ -1217,4 +1225,10 @@ fn forward_events(mut events: mpsc::Receiver<Value>, tx: mpsc::UnboundedSender<E
             }
         }
     });
+}
+
+/// «udp 11.0.0.21:50000 srflx» — кратко для журнала.
+fn short_candidate(c: &str) -> String {
+    let f: Vec<&str> = c.split_whitespace().collect();
+    if f.len() >= 8 { format!("{} {}:{} {}", f[2], f[4], f[5], f[7]) } else { c.to_owned() }
 }
