@@ -1,0 +1,93 @@
+# Выпуск NetLyro из уже собранных файлов — без пересборки. Запускается вручную на main: берёт артефакты
+# зелёных запусков «Приложение» и «Сервер» для текущего коммита main, проверяет, что «Криптоядро» и
+# «Прямые соединения» для этого коммита тоже зелёные (если запускались), и публикует выпуск v<VERSION>
+# с заметками из docs/releases/<VERSION>.md (первая строка «# …» — заголовок выпуска).
+name: Выпуск
+run-name: Выпуск — ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: 'Предварительный выпуск (для проверки)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Выпуск из проверенных файлов
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Зелёные сборки этого коммита
+        id: runs
+        run: |
+          VER="$(tr -d ' \r\n' < VERSION)"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          [ -f "docs/releases/$VER.md" ] || { echo "::error::нет заметок docs/releases/$VER.md"; exit 1; }
+          if gh api "repos/$REPO/releases/tags/v$VER" >/dev/null 2>&1; then
+            echo "::error::выпуск v$VER уже опубликован"; exit 1
+          fi
+          # Последний завершённый запуск процесса для этого коммита: должен быть зелёным.
+          last() {
+            gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$SHA&status=completed&per_page=50" \
+              --jq '[.workflow_runs[] | select(.conclusion != "cancelled")] | sort_by(.run_started_at) | last | "\(.id // "") \(.conclusion // "")"'
+          }
+          need() {
+            read -r id concl <<< "$(last "$1")"
+            if [ -z "$id" ]; then echo "::error::$1: для $SHA нет завершённого запуска" >&2; return 1; fi
+            if [ "$concl" != success ]; then echo "::error::$1: последний запуск $id — $concl" >&2; return 1; fi
+            echo "$1: запуск $id зелёный" >&2
+            echo "$id"
+          }
+          CLIENT=$(need client.yml)
+          SERVER=$(need server.yml)
+          for wf in core.yml p2p.yml; do
+            if [ -n "$(last "$wf" | cut -d' ' -f1)" ]; then need "$wf" >/dev/null; else echo "$wf: для этого коммита не запускался" >&2; fi
+          done
+          echo "client=$CLIENT" >> "$GITHUB_OUTPUT"
+          echo "server=$SERVER" >> "$GITHUB_OUTPUT"
+      - name: Файлы из этих запусков
+        env:
+          VER: ${{ steps.runs.outputs.ver }}
+        run: |
+          gh run download "${{ steps.runs.outputs.client }}" -R "$REPO" -D dl/app \
+            -n netlyro-android -n netlyro-windows -n netlyro-linux -n netlyro-macos
+          gh run download "${{ steps.runs.outputs.server }}" -R "$REPO" -D dl/server \
+            -n netlyro-server-linux-amd64 -n netlyro-server-linux-arm64 -n netlyro-server-windows-amd64
+          mkdir out
+          find dl -type f -exec mv -t out {} +
+          cd out
+          for f in *; do
+            case "$f" in *"$VER"*) ;; *) echo "::error::$f — не версия $VER"; exit 1;; esac
+          done
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          ls -la
+      - name: Публикация
+        env:
+          VER: ${{ steps.runs.outputs.ver }}
+          PRE: ${{ inputs.prerelease }}
+        run: |
+          NOTES="docs/releases/$VER.md"
+          TITLE="$(head -1 "$NOTES" | sed 's/^# *//')"
+          tail -n +2 "$NOTES" > "$RUNNER_TEMP/notes.md"
+          FLAGS=()
+          [ "$PRE" = true ] && FLAGS+=(--prerelease) || FLAGS+=(--latest)
+          gh release create "v$VER" out/* -R "$REPO" --target "$SHA" --title "$TITLE" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${FLAGS[@]}"
+          echo "опубликовано: https://github.com/$REPO/releases/tag/v$VER"
