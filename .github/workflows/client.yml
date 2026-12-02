@@ -57,7 +57,13 @@ jobs:
       - name: Пакеты для сборки
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev xvfb gdb
+          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev xvfb gdb \
+            pulseaudio pulseaudio-utils
+          # Звуковой сервер с «пустым» выходом: у машины сборки нет звуковой карты, а libwebrtc при создании
+          # соединения запускает модуль звука.
+          pulseaudio --start --exit-idle-time=-1 --daemonize=yes
+          pactl load-module module-null-sink sink_name=null
+          pactl info | head -5
           # Дамп памяти при падении приложения — чтобы увидеть, где оно упало.
           sudo sysctl -w kernel.core_pattern=/tmp/core.%e.%p
       - uses: actions/setup-go@v6
@@ -131,8 +137,10 @@ jobs:
             for c in /tmp/core.*; do
               [ -f "$c" ] || continue
               echo "----- дамп $c"
-              gdb -batch -ex "thread apply all bt 25" build/linux/x64/debug/bundle/netlyro "$c" 2>&1 | grep -v "^\[New LWP\|^warning:" | head -200
+              gdb -batch -ex bt build/linux/x64/debug/bundle/netlyro "$c" 2>&1 | grep -v "^\[New LWP\|^warning:" | tail -40
             done
+            echo "----- приложение напрямую (вывод libwebrtc)"
+            timeout 60 xvfb-run -a build/linux/x64/debug/bundle/netlyro 2>&1 | grep -v "^$" | tail -60
             kill $PEER 2>/dev/null || true
             exit 1
           fi
