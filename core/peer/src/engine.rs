@@ -135,6 +135,8 @@ struct Conn {
     msg_open: bool,
     started: Instant,
     connected: bool,
+    /// Ответ на наш offer пришёл (или мы сами отвечающая сторона).
+    answered: bool,
     bad_since: Option<Instant>,
 }
 
@@ -618,6 +620,7 @@ impl Engine {
                 msg_open: false,
                 started: Instant::now(),
                 connected: false,
+                answered: false,
                 bad_since: None,
             },
         );
@@ -700,6 +703,17 @@ impl Engine {
             "presence" if v["user"] == self.peer_id.as_str() => {
                 self.online = serde_json::from_value(v["devices"].clone()).unwrap_or_default();
                 log(format!("собеседник в сети: {:?}", self.online));
+                // Устройство переподключилось к серверу: сигнализация, отправленная ему до этого, могла
+                // потеряться — неустановленные соединения начинаем заново.
+                let stale: Vec<String> =
+                    self.conns.iter().filter(|(_, c)| !c.connected).map(|(d, _)| d.clone()).collect();
+                for d in stale {
+                    if let Some(c) = self.conns.remove(&d) {
+                        log(format!("соединение {} ещё не установлено — начну заново", c.id));
+                        let _ = c.pc.close().await;
+                    }
+                    self.retry_at.remove(&d);
+                }
                 if self.online.is_empty() {
                     self.online_since = None;
                 } else {
@@ -827,7 +841,13 @@ impl Engine {
     async fn on_rtc(&mut self, dev: &str, k: &str, b: RtcBody) -> Result<()> {
         match k {
             kind::RTC_OFFER => {
-                let current = self.conns.get(dev).map(|c| (c.id.clone(), c.connected));
+                // Наш offer без ответа дольше 3 секунд, скорее всего, потерян (например, собеседник
+                // переподключался к серверу) — такое соединение не мешает принять встречное.
+                let current = self
+                    .conns
+                    .get(dev)
+                    .filter(|c| c.answered || c.connected || c.started.elapsed() < Duration::from_secs(3))
+                    .map(|c| (c.id.clone(), c.connected));
                 let action =
                     on_offer(&self.prof.dev.id, dev, current.as_ref().map(|(c, ok)| (c.as_str(), *ok)), &b.conn);
                 log(format!("offer {} от {dev}: {action:?}", b.conn));
@@ -850,6 +870,7 @@ impl Engine {
                                 msg_open: false,
                                 started: Instant::now(),
                                 connected: false,
+                                answered: true,
                                 bad_since: None,
                             },
                         );
@@ -864,7 +885,8 @@ impl Engine {
                 self.send_signal(dev, kind::RTC_ANSWER, &RtcBody::sdp(&b.conn, &answer.sdp)).await
             }
             kind::RTC_ANSWER => {
-                let Some(c) = self.conns.get(dev).filter(|c| c.id == b.conn && c.offerer) else { return Ok(()) };
+                let Some(c) = self.conns.get_mut(dev).filter(|c| c.id == b.conn && c.offerer) else { return Ok(()) };
+                c.answered = true;
                 let sdp = b.sdp.ok_or_else(|| Error::Invalid("answer без SDP".into()))?;
                 c.pc.set_remote_description(RTCSessionDescription::answer(sdp).map_err(net_err)?).await.map_err(net_err)
             }
