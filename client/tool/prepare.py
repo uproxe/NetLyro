@@ -92,5 +92,8 @@ def macos():
 
 
 if __name__ == "__main__":
+    # Консоль Windows по умолчанию не в UTF-8 — русский текст иначе не выводится.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     {"android": android, "linux": linux, "windows": windows, "macos": macos}[sys.argv[1]]()
     print(f"платформа {sys.argv[1]}: готово")

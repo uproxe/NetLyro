@@ -88,7 +88,7 @@ jobs:
         working-directory: client
         run: |
           flutter pub get
-          dart run flutter_launcher_icons
+          dart run flutter_launcher_icons -f tool/icons-android.yaml
           flutter build apk --release --split-per-abi
           flutter build apk --release
       - name: Подпись
@@ -123,7 +123,7 @@ jobs:
           "$BT/apksigner" verify --print-certs "$RUNNER_TEMP/out/NetLyro-$VER-android-universal.apk" | head -5
           rm -f "$RUNNER_TEMP/sign.jks"
           ls -la "$RUNNER_TEMP/out"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: netlyro-android
           path: ${{ runner.temp }}/out/*.apk
@@ -169,7 +169,7 @@ jobs:
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/out/NetLyro-$VER-linux-x64.tar.gz" NetLyro
           ls -la "$RUNNER_TEMP/out"
           ldd $B/lib/libnetlyro_ffi.so
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: netlyro-linux
           path: ${{ runner.temp }}/out/*
@@ -206,7 +206,7 @@ jobs:
           rm -f test/widget_test.dart
           python tool/prepare.py windows
           flutter pub get
-          dart run flutter_launcher_icons
+          dart run flutter_launcher_icons -f tool/icons-windows.yaml
           flutter build windows --release
           R=build/windows/x64/runner/Release
           cp ../core/target/release/netlyro_ffi.dll $R/
@@ -215,7 +215,7 @@ jobs:
           cp -r $R "$RUNNER_TEMP/NetLyro"
           (cd "$RUNNER_TEMP" && 7z a -tzip -mx=9 "out/NetLyro-$VER-windows-x64.zip" NetLyro >/dev/null)
           ls -la "$RUNNER_TEMP/out"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: netlyro-windows
           path: ${{ runner.temp }}/out/*
@@ -256,7 +256,7 @@ jobs:
           rm -f test/widget_test.dart
           python3 tool/prepare.py macos
           flutter pub get
-          dart run flutter_launcher_icons
+          dart run flutter_launcher_icons -f tool/icons-macos.yaml
           flutter build macos --release
           APP=build/macos/Build/Products/Release/NetLyro.app
           cp "$RUNNER_TEMP/libnetlyro_ffi.dylib" "$APP/Contents/Frameworks/"
@@ -268,7 +268,7 @@ jobs:
           ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
           hdiutil create -volname NetLyro -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/out/NetLyro-$VER-macos.dmg"
           ls -la "$RUNNER_TEMP/out"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: netlyro-macos
           path: ${{ runner.temp }}/out/*

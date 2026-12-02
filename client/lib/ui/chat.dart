@@ -1,7 +1,5 @@
 // Переписка с собеседником: сообщения, смайлики, файлы, правка и удаление.
 
-import 'dart:io';
-
 import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' as foundation;
@@ -558,23 +556,10 @@ class _FileBody extends StatelessWidget {
     final bytes = (f['bytes'] as num?)?.toInt() ?? 0;
     final state = '${f['state']}';
     final path = '${f['path'] ?? ''}';
-    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
     final moving = state == 'transferring' || (state == 'accepted' && bytes > 0);
-    final showImage = state == 'done' && path.isNotEmpty && _imageExt.contains(ext) && File(path).existsSync();
     return SizedBox(
       width: 280,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-        if (showImage)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: GestureDetector(
-              onTap: () => guard(() => openFile(path, '')),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.file(File(path), height: 200, width: 280, fit: BoxFit.cover, cacheWidth: 560),
-              ),
-            ),
-          ),
         Row(children: [
           Icon(_fileIcon(name), size: 34, color: brandAccent),
           const SizedBox(width: 10),
@@ -606,7 +591,7 @@ class _FileBody extends StatelessWidget {
                 child: const Text('Отказаться'),
               ),
           ]),
-        if (state == 'done' && path.isNotEmpty && !showImage)
+        if (state == 'done' && path.isNotEmpty)
           Row(children: [
             TextButton(onPressed: () => guard(() => openFile(path, '')), child: const Text('Открыть')),
             if (isDesktop) TextButton(onPressed: () => guard(() => openFolder(path)), child: const Text('В папке')),

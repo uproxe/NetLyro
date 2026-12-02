@@ -56,3 +56,5 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# Без таблиц символов: библиотека для приложения меньше в 2–3 раза.
+strip = "symbols"
