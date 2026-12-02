@@ -184,7 +184,7 @@ fn несколько_устройств_и_без_дублей() {
     let now = now_ms();
     let base = Envelope::new("alice", &alice.devs[0].id.id, "bob", "", now, kind::MSG, json!({"text": "всем"}));
 
-    let mut stores: Vec<Store> = (0..2).map(|_| Store::open_in_memory(&[7u8; 32]).unwrap()).collect();
+    let stores: Vec<Store> = (0..2).map(|_| Store::open_in_memory(&[7u8; 32]).unwrap()).collect();
     for ti in 0..2 {
         let to = bob.devs[ti].listed();
         let env = base.for_device("bob", &to.id);

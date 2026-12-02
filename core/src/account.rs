@@ -193,7 +193,7 @@ const LOW_ORDER: [[u8; 32]; 7] = [
 pub fn check_curve(k: &Curve25519PublicKey) -> Result<()> {
     let mut b = k.to_bytes();
     b[31] &= 0x7f;
-    if LOW_ORDER.iter().any(|bad| *bad == b) {
+    if LOW_ORDER.contains(&b) {
         return Err(Error::WeakKey("Curve25519 малого порядка".into()));
     }
     Ok(())
