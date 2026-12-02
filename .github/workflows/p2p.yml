@@ -37,6 +37,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
+          cache-on-failure: true
       - name: Сборка сервера и тестового клиента
         run: |
           mkdir -p $NL

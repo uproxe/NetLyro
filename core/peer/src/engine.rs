@@ -449,6 +449,9 @@ impl Engine {
                 break;
             }
         }
+        for dev in self.conns.keys().cloned().collect::<Vec<_>>() {
+            self.refresh_pair(&dev).await;
+        }
         for c in self.conns.values() {
             let _ = c.pc.close().await;
         }
@@ -493,7 +496,20 @@ impl Engine {
         Ok(())
     }
 
+    /// Уточнить пару кандидатов в отчёте (выбранная пара могла смениться после установления).
+    async fn refresh_pair(&mut self, dev: &str) {
+        let Some(c) = self.conns.get(dev) else { return };
+        let (local, remote) = selected_pair(&c.pc).await;
+        if let Some(r) = self.report.connections.iter_mut().rev().find(|r| r.conn == c.id)
+            && local != "?"
+        {
+            r.local = local;
+            r.remote = remote;
+        }
+    }
+
     async fn close_conn(&mut self, dev: &str, reason: &str) {
+        self.refresh_pair(dev).await;
         if let Some(c) = self.conns.remove(dev) {
             let _ = self.send_signal(dev, kind::RTC_CLOSE, &RtcBody::close(&c.id, reason)).await;
             let _ = c.pc.close().await;
@@ -1082,20 +1098,24 @@ fn role(o: &Opts) -> String {
 /// Типы выбранной пары кандидатов (host, srflx, prflx, relay).
 async fn selected_pair(pc: &Arc<dyn PeerConnection>) -> (String, String) {
     let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
+    // webrtc-rs хранит кандидатов под идентификаторами «RTCLocalIceCandidate_…» и «RTCRemoteIceCandidate_…».
+    let typ = |prefix: &str, id: &str| match report.get(&format!("{prefix}{id}")).or_else(|| report.get(id)) {
+        Some(RTCStatsReportEntry::LocalCandidate(c)) | Some(RTCStatsReportEntry::RemoteCandidate(c)) => {
+            Some(c.candidate_type.to_string())
+        }
+        _ => None,
+    };
     let mut best: Option<(String, String, u64)> = None;
     for e in report.iter() {
         if let RTCStatsReportEntry::IceCandidatePair(p) = e
             && p.nominated
         {
-            let typ = |id: &str| match report.get(id) {
-                Some(RTCStatsReportEntry::LocalCandidate(c)) | Some(RTCStatsReportEntry::RemoteCandidate(c)) => {
-                    c.candidate_type.to_string()
-                }
-                _ => "?".to_owned(),
-            };
+            let local = typ("RTCLocalIceCandidate_", &p.local_candidate_id).unwrap_or_else(|| "?".into());
+            // Кандидат, узнанный из проверок связности (не из сигнализации), — peer-reflexive.
+            let remote = typ("RTCRemoteIceCandidate_", &p.remote_candidate_id).unwrap_or_else(|| "prflx".into());
             let bytes = p.bytes_sent + p.bytes_received;
             if best.as_ref().is_none_or(|b| bytes >= b.2) {
-                best = Some((typ(&p.local_candidate_id), typ(&p.remote_candidate_id), bytes));
+                best = Some((local, remote, bytes));
             }
         }
     }
