@@ -368,7 +368,8 @@ flowchart TB
 
 - **Linux (Debian):** `install.sh` — пользователь `netlyro` без входа в систему, каталоги `/etc/netlyro` и
   `/var/lib/netlyro`, служба systemd с ограничениями (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`,
-  право слушать порты ниже 1024 без root), при выборе — Coturn с готовой конфигурацией, правила `ufw` если он есть.
+  право слушать порты ниже 1024 без root), при выборе — Coturn с готовой конфигурацией, правила `ufw` если он есть,
+  `net.core.rmem_max` и `wmem_max` = 4 МБ (очереди UDP-сокетов TURN, см. [замеры](RESOURCES.md)).
   Обновление заменяет только файл программы; настройки и база не трогаются.
 - **Windows Server:** `install.ps1` — `C:\Program Files\NetLyro`, данные в `C:\ProgramData\NetLyro` с правами только
   для службы и администраторов, служба Windows с автозапуском, правила брандмауэра. Встроенный TURN.
