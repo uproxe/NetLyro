@@ -25,6 +25,30 @@ String platformTitle(String p) => switch (p) {
 
 bool get isDesktop => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
+/// Linux: похоже ли, что в системе есть звуковой сервер (PipeWire или PulseAudio).
+/// Без него libwebrtc аварийно закрывает приложение при первом же соединении — проверено
+/// на машине сборки без звука; со звуковым сервером всё работает. На других системах — всегда да.
+bool soundServerLikely() {
+  if (!Platform.isLinux) return true;
+  final env = Platform.environment;
+  if ((env['PULSE_SERVER'] ?? '').isNotEmpty) return true;
+  final run = env['XDG_RUNTIME_DIR'];
+  final sockets = [
+    if (run != null && run.isNotEmpty) '$run/pulse/native',
+    '/run/pulse/native',
+    '/var/run/pulse/native',
+  ];
+  for (final s in sockets) {
+    if (FileSystemEntity.typeSync(s) != FileSystemEntityType.notFound) return true;
+  }
+  // PulseAudio запускается сам при первом обращении, если он установлен.
+  for (final dir in (env['PATH'] ?? '/usr/bin:/bin').split(':')) {
+    if (dir.isEmpty) continue;
+    if (File('$dir/pulseaudio').existsSync() || File('$dir/pipewire-pulse').existsSync()) return true;
+  }
+  return false;
+}
+
 /// Каталог данных приложения (зашифрованная база, ключи).
 Future<String> dataDir() async {
   final d = await getApplicationSupportDirectory();

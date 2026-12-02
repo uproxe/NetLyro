@@ -37,7 +37,7 @@ class NetLyroApp extends StatelessWidget {
   }
 }
 
-enum _Phase { loading, passphrase, error, onboarding, home }
+enum _Phase { loading, noSound, passphrase, error, onboarding, home }
 
 /// Запуск: ключ базы, движок, затем — вход или главный экран.
 class StartGate extends StatefulWidget {
@@ -61,10 +61,15 @@ class _StartGateState extends State<StartGate> {
     _boot();
   }
 
-  Future<void> _boot() async {
+  Future<void> _boot({bool skipSound = false}) async {
     try {
       data = await dataDir();
       downloads = await defaultDownloadDir();
+      if (!skipSound && !soundServerLikely() && !File(_soundOk).existsSync()) {
+        setState(() => phase = _Phase.noSound);
+        return;
+      }
+      setState(() => phase = _Phase.loading);
       Engine.I.rtc ??= RtcHost(Engine.I);
       if (Platform.isAndroid) {
         await _start({'type': 'provided', 'value': await androidDbKey()});
@@ -88,6 +93,8 @@ class _StartGateState extends State<StartGate> {
       });
     }
   }
+
+  String get _soundOk => '$data${Platform.pathSeparator}sound-warning-off';
 
   Future<void> _start(Map<String, dynamic> key) async {
     try {
@@ -123,6 +130,43 @@ class _StartGateState extends State<StartGate> {
     switch (phase) {
       case _Phase.loading:
         return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      case _Phase.noSound:
+        return Scaffold(
+          body: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(24), children: [
+                const Icon(Icons.volume_off_outlined, size: 48, color: Colors.orangeAccent),
+                const SizedBox(height: 16),
+                Text('Не найден звуковой сервер',
+                    style: Theme.of(context).textTheme.titleLarge, textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                const Text(
+                  'NetLyro на Linux работает через PipeWire или PulseAudio — они есть почти во всех '
+                  'настольных системах. Без звукового сервера приложение может закрыться при первом '
+                  'соединении с собеседником.\n\n'
+                  'Установите, например, pipewire-pulse (Ubuntu, Debian, Fedora) или pulseaudio, '
+                  'войдите в систему заново и нажмите «Проверить снова».',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: brandMuted),
+                ),
+                const SizedBox(height: 24),
+                FilledButton(onPressed: () => _boot(), child: const Text('Проверить снова')),
+                const SizedBox(height: 8),
+                OutlinedButton(onPressed: () => _boot(skipSound: true), child: const Text('Продолжить всё равно')),
+                TextButton(
+                  onPressed: () {
+                    try {
+                      File(_soundOk).writeAsStringSync('1');
+                    } catch (_) {}
+                    _boot(skipSound: true);
+                  },
+                  child: const Text('Больше не предупреждать'),
+                ),
+              ]),
+            ),
+          ),
+        );
       case _Phase.error:
         return Scaffold(
           body: Center(
