@@ -87,6 +87,11 @@ String humanError(Object e) {
 }
 
 String _libraryPath() {
+  // Для испытаний: путь к собранной библиотеке задаётся явно.
+  const defined = String.fromEnvironment('NETLYRO_FFI');
+  if (defined.isNotEmpty) return defined;
+  final override = Platform.environment['NETLYRO_FFI'];
+  if (override != null && override.isNotEmpty) return override;
   final exeDir = File(Platform.resolvedExecutable).parent.path;
   if (Platform.isAndroid) return 'libnetlyro_ffi.so';
   if (Platform.isWindows) return '$exeDir\\netlyro_ffi.dll';

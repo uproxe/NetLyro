@@ -34,6 +34,12 @@ String _candidateType(String? c) {
   return i >= 0 && i + 1 < f.length ? f[i + 1] : '?';
 }
 
+/// Надёжный упорядоченный канал; номер (SID) выбирает libwebrtc. По умолчанию flutter_webrtc передаёт
+/// номер 0 — у нескольких каналов одного соединения он бы совпал.
+RTCDataChannelInit _channelInit() => RTCDataChannelInit()
+  ..ordered = true
+  ..id = -1;
+
 class RtcHost implements RtcCommands {
   RtcHost(this.e);
   final Engine e;
@@ -130,6 +136,18 @@ class RtcHost implements RtcCommands {
       };
       if (_pcs[conn]?.pc == pc) _event('state', conn, {'state': st});
     };
+    // Запасной источник того же: на некоторых системах состояние соединения приходит позже состояния ICE.
+    pc.onIceConnectionState = (s) {
+      final st = switch (s) {
+        RTCIceConnectionState.RTCIceConnectionStateConnected ||
+        RTCIceConnectionState.RTCIceConnectionStateCompleted =>
+          'connected',
+        RTCIceConnectionState.RTCIceConnectionStateDisconnected => 'disconnected',
+        RTCIceConnectionState.RTCIceConnectionStateFailed => 'failed',
+        _ => null,
+      };
+      if (st != null && _pcs[conn]?.pc == pc) _event('state', conn, {'state': st});
+    };
     pc.onSelectedCandidatePairChanged = (pair) {
       _event('pair', conn, {
         'local': _candidateType(pair.local.candidate),
@@ -186,7 +204,7 @@ class RtcHost implements RtcCommands {
 
   Future<String> _offer(String conn) async {
     final p = _pc(conn);
-    final dc = await p.pc.createDataChannel('msg', RTCDataChannelInit()..ordered = true);
+    final dc = await p.pc.createDataChannel('msg', _channelInit());
     _adopt(conn, 'msg', dc);
     final offer = await p.pc.createOffer({});
     await p.pc.setLocalDescription(offer);
@@ -206,7 +224,7 @@ class RtcHost implements RtcCommands {
     var ch = p.channels[label];
     if (ch != null && ch.open) return;
     if (ch == null) {
-      final dc = await p.pc.createDataChannel(label, RTCDataChannelInit()..ordered = true);
+      final dc = await p.pc.createDataChannel(label, _channelInit());
       ch = _adopt(conn, label, dc);
       if (ch.open) return;
     }

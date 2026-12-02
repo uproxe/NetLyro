@@ -41,6 +41,9 @@ ThemeData buildTheme() {
   );
 }
 
+/// Открытый сейчас чат (логин собеседника) — чтобы не сообщать о сообщениях, которые и так видны.
+String? openChat;
+
 /// Ключ навигатора — для диалогов из глобальных обработчиков событий.
 final navKey = GlobalKey<NavigatorState>();
 final messengerKey = GlobalKey<ScaffoldMessengerState>();

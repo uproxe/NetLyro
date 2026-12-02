@@ -1,6 +1,6 @@
 [package]
 name = "netlyro-core"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
@@ -56,5 +56,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 [profile.release]
 lto = "thin"
 codegen-units = 1
-# Без таблиц символов: библиотека для приложения меньше в 2–3 раза.
+# Без таблиц символов: библиотека меньше.
 strip = "symbols"
+
+# Библиотека движка для приложения: размер важнее последних процентов скорости (шифрование AES и SHA
+# всё равно идёт на инструкциях процессора). Сборка: `cargo build --profile app -p netlyro-ffi`.
+[profile.app]
+inherits = "release"
+opt-level = "s"
+lto = "fat"

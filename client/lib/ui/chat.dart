@@ -43,6 +43,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    openChat = login;
     Engine.I.req('chat.open', {'chat': login, 'open': true}).catchError((_) => null);
     _loadContact();
     _load();
@@ -86,6 +87,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (openChat == login) openChat = null;
     Engine.I.req('chat.open', {'chat': login, 'open': false}).catchError((_) => null);
     markRead.cancel();
     text.dispose();

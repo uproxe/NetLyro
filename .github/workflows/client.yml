@@ -46,6 +46,85 @@ jobs:
       - name: Зафиксированные версии пакетов (pubspec.lock)
         run: cat pubspec.lock
 
+  e2e:
+    name: Сквозная проверка — приложение ↔ тестовый клиент через libwebrtc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NL: /tmp/nle2e
+    steps:
+      - uses: actions/checkout@v5
+      - name: Пакеты для сборки
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev xvfb
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: linux-e2e
+          cache-on-failure: true
+      - name: Сервер, движок, тестовый клиент
+        run: |
+          mkdir -p $NL
+          (cd server && CGO_ENABLED=0 go build -trimpath -o $NL/netlyro-server ./cmd/netlyro-server)
+          (cd core && cargo build --release --locked -p netlyro-ffi -p netlyro-peer)
+          cp core/target/release/netlyro-peer core/target/release/libnetlyro_ffi.so $NL/
+      - name: Сервер и собеседник alice
+        run: |
+          IP=$(hostname -I | awk '{print $1}')
+          echo "IP=$IP" >> "$GITHUB_ENV"
+          export NETLYRO_ADMIN_PASSWORD='очень-длинный-пароль-администратора'
+          $NL/netlyro-server setup -data $NL/srv -yes -host $IP -listen $IP:8443 -tls self \
+            -registration open -admin admin -turn builtin -turn-public-ip $IP
+          nohup $NL/netlyro-server -data $NL/srv > $NL/server.log 2>&1 &
+          for _ in $(seq 1 50); do
+            FP=$($NL/netlyro-server info -data $NL/srv 2>/dev/null | sed -n 's/^Отпечаток сертификата: //p') || true
+            if [ -n "$FP" ] && (exec 3<>/dev/tcp/$IP/8443) 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          echo "FP=$FP" >> "$GITHUB_ENV"
+          $NL/netlyro-peer register --server $IP:8443 --fp "$FP" --data $NL/alice --login alice --password 'пароль-испытания' --name alice
+          head -c $((64 * 1024 * 1024)) /dev/urandom > $NL/file.bin
+          echo "SHA=$(sha256sum < $NL/file.bin | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Приложение под Linux
+        working-directory: client
+        run: |
+          $FLUTTER_CREATE --platforms=linux .
+          rm -f test/widget_test.dart
+          python3 tool/prepare.py linux
+          flutter pub get
+      - name: Переписка и файл 64 МБ
+        working-directory: client
+        run: |
+          (
+            for _ in $(seq 1 600); do [ -f $NL/bob.ready ] && break; sleep 0.5; done
+            exec $NL/netlyro-peer run --server $IP:8443 --fp "$FP" --data $NL/alice --password 'пароль-испытания' \
+              --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --send-file $NL/file.bin \
+              --download $NL/alice-dl --timeout 300 --report $NL/alice.json > $NL/alice.out 2> $NL/alice.log
+          ) &
+          PEER=$!
+          xvfb-run -a flutter test integration_test/p2p_test.dart -d linux \
+            --dart-define=NETLYRO_FFI=$NL/libnetlyro_ffi.so --dart-define=SERVER=$IP:8443 --dart-define=FP="$FP" \
+            --dart-define=READY=$NL/bob.ready --dart-define=EXPECT_SHA=$SHA --dart-define=RESULT=$NL/app.json
+          wait $PEER
+          echo "----- приложение"; cat $NL/app.json
+          echo "----- тестовый клиент"; cat $NL/alice.json
+      - name: Журналы
+        if: always()
+        run: |
+          echo "----- alice"; tail -80 $NL/alice.log || true
+          echo "----- сервер"; tail -40 $NL/server.log || true
+
   android:
     name: Android (APK)
     runs-on: ubuntu-24.04
@@ -82,7 +161,7 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 \
-            -o ../client/android/app/src/main/jniLibs build --release --locked -p netlyro-ffi
+            -o ../client/android/app/src/main/jniLibs build --profile app --locked -p netlyro-ffi
           ls -la ../client/android/app/src/main/jniLibs/*
       - name: Значки и сборка
         working-directory: client
@@ -151,7 +230,12 @@ jobs:
           cache-on-failure: true
       - name: Движок
         working-directory: core
-        run: cargo build --release --locked -p netlyro-ffi
+        run: cargo build --profile app --locked -p netlyro-ffi
+      - name: Мост к движку (dart:ffi с настоящей библиотекой)
+        working-directory: client
+        run: |
+          flutter pub get
+          NETLYRO_FFI="$PWD/../core/target/app/libnetlyro_ffi.so" flutter test test/engine_test.dart
       - name: Сборка
         working-directory: client
         run: |
@@ -161,7 +245,7 @@ jobs:
           flutter pub get
           flutter build linux --release
           B=build/linux/x64/release/bundle
-          cp ../core/target/release/libnetlyro_ffi.so $B/lib/
+          cp ../core/target/app/libnetlyro_ffi.so $B/lib/
           VER=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
           mkdir -p "$RUNNER_TEMP/out"
           cp -r $B "$RUNNER_TEMP/NetLyro"
@@ -198,7 +282,7 @@ jobs:
         run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
       - name: Движок
         working-directory: core
-        run: cargo build --release --locked -p netlyro-ffi
+        run: cargo build --profile app --locked -p netlyro-ffi
       - name: Сборка
         working-directory: client
         run: |
@@ -209,7 +293,7 @@ jobs:
           dart run flutter_launcher_icons -f tool/icons-windows.yaml
           flutter build windows --release
           R=build/windows/x64/runner/Release
-          cp ../core/target/release/netlyro_ffi.dll $R/
+          cp ../core/target/app/netlyro_ffi.dll $R/
           VER=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
           mkdir -p "$RUNNER_TEMP/out"
           cp -r $R "$RUNNER_TEMP/NetLyro"
@@ -243,10 +327,10 @@ jobs:
         working-directory: core
         run: |
           export MACOSX_DEPLOYMENT_TARGET=10.15
-          cargo build --release --locked -p netlyro-ffi --target aarch64-apple-darwin
-          cargo build --release --locked -p netlyro-ffi --target x86_64-apple-darwin
+          cargo build --profile app --locked -p netlyro-ffi --target aarch64-apple-darwin
+          cargo build --profile app --locked -p netlyro-ffi --target x86_64-apple-darwin
           lipo -create -output "$RUNNER_TEMP/libnetlyro_ffi.dylib" \
-            target/aarch64-apple-darwin/release/libnetlyro_ffi.dylib target/x86_64-apple-darwin/release/libnetlyro_ffi.dylib
+            target/aarch64-apple-darwin/app/libnetlyro_ffi.dylib target/x86_64-apple-darwin/app/libnetlyro_ffi.dylib
           install_name_tool -id @rpath/libnetlyro_ffi.dylib "$RUNNER_TEMP/libnetlyro_ffi.dylib"
           lipo -info "$RUNNER_TEMP/libnetlyro_ffi.dylib"
       - name: Сборка

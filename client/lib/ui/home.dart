@@ -88,6 +88,12 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
     });
     listen('file.error', (v) => toast('Файл «${v['name']}» не отправлен: ${v['message']}'));
     listen('edit.rejected', (_) => toast('Собеседник уже прочитал сообщение — изменить нельзя.'));
+    listen('incoming', (v) {
+      if (v['chat'] == openChat) return;
+      final m = (v['msg'] as Map?) ?? {};
+      final what = m['kind'] == 'file' ? 'файл «${m['file']?['name']}»' : '«${'${m['text']}'.replaceAll('\n', ' ')}»';
+      toast('${v['chat']}: $what');
+    });
   }
 
   Future<void> _relogin(String why) async {
