@@ -56,4 +56,5 @@ jobs:
         run: |
           sudo -E bash core/peer/ci-p2p.sh summary >> "$GITHUB_STEP_SUMMARY" || true
           for f in $NL/results/*.json; do echo "----- $f"; sudo cat "$f"; echo; done || true
+          for f in $NL/results/*.log; do echo "----- $f"; sudo grep -v "файл .*: [0-9.]* из" "$f" | head -150; done || true
           echo "----- журнал сервера"; sudo journalctl -u nlp2p --no-pager | tail -60 || true
