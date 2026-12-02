@@ -9,6 +9,12 @@ on:
     branches: [main, dev]
     paths: ['core/**', '.github/workflows/core.yml', 'server/internal/server/rust_fixture_test.go']
   workflow_dispatch:
+    inputs:
+      macos:
+        description: 'Сборщик macOS: macos-15 (Apple Silicon) или macos-15-intel — если у GitHub нет свободных Apple Silicon'
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
 
 permissions:
   contents: read
@@ -59,7 +65,7 @@ jobs:
       fail-fast: false
       matrix:
         # В dev — только Linux; Windows и macOS (их минуты дороже) — для main и запуска вручную.
-        include: ${{ fromJSON((github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '[{"name":"Linux","os":"ubuntu-24.04"},{"name":"Windows","os":"windows-2025"},{"name":"macOS","os":"macos-15"}]' || '[{"name":"Linux","os":"ubuntu-24.04"}]') }}
+        include: ${{ fromJSON((github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && format('[{{"name":"Linux","os":"ubuntu-24.04"}},{{"name":"Windows","os":"windows-2025"}},{{"name":"macOS","os":"{0}"}}]', inputs.macos || 'macos-15') || '[{"name":"Linux","os":"ubuntu-24.04"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

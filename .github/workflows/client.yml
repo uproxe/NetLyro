@@ -9,6 +9,12 @@ on:
     branches: [main, dev]
     paths: ['client/**', 'core/**', 'branding/**', '.github/workflows/client.yml']
   workflow_dispatch:
+    inputs:
+      macos:
+        description: 'Сборщик macOS: macos-15 (Apple Silicon) или macos-15-intel — если у GitHub нет свободных Apple Silicon'
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
 
 permissions:
   contents: read
@@ -350,7 +356,7 @@ jobs:
     name: macOS (Apple Silicon и Intel)
     # Дорогие сборщики (macOS ×10, Windows ×2 минут) — для main и запуска вручную; в dev — Linux и проверки.
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos || 'macos-15' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
