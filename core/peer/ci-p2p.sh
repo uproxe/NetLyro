@@ -88,6 +88,7 @@ setup_net() {
   attach natB 11.0.0.22
   lan natA lanA 10.1.0
   lan natB lanB 10.2.0
+  nat_mode cone
   ip netns exec lanA ping -c1 -W2 11.0.0.1 >/dev/null || fail "lanA не видит сервер"
   ip netns exec pubB ping -c1 -W2 11.0.0.11 >/dev/null || fail "pubB не видит pubA"
   if ip netns exec lanA ping -c1 -W1 10.2.0.2 >/dev/null 2>&1; then fail "сети за NAT не должны видеть друг друга"; fi

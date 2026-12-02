@@ -450,8 +450,10 @@ pub fn spki_fingerprint(cert_der: &[u8]) -> Option<String> {
     spki_of(cert_der).map(|s| b64url(Sha256::digest(s)))
 }
 
-/// Элемент DER: (тег, полный элемент, содержимое, остаток).
-fn der(b: &[u8]) -> Option<(u8, &[u8], &[u8], &[u8])> {
+/// Элемент DER: тег, полный элемент, содержимое, остаток.
+type DerItem<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+
+fn der(b: &[u8]) -> Option<DerItem<'_>> {
     let tag = *b.first()?;
     let l0 = *b.get(1)? as usize;
     let (len, hdr) = if l0 < 0x80 {
