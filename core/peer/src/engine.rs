@@ -544,15 +544,21 @@ impl Engine {
     }
 
     async fn send_signal(&mut self, dev: &str, k: &str, body: &RtcBody) -> Result<()> {
+        self.send_signal_to(dev, k, body).await.map(|_| ())
+    }
+
+    /// Отправить сигнализацию; `Ok(false)` — сервер ответил, что устройство не в сети.
+    async fn send_signal_to(&mut self, dev: &str, k: &str, body: &RtcBody) -> Result<bool> {
         self.ensure_session(dev).await?;
         let env = self.envelope(dev, k, serde_json::to_value(body)?);
         let d = self.device(dev)?;
         let w = seal(&mut self.prof.sessions, &d, &env)?;
         self.prof.save_olm()?;
-        if !self.ws.signal(dev, &encode_signal(&w)).await? {
+        let delivered = self.ws.signal(dev, &encode_signal(&w)).await?;
+        if !delivered {
             log(format!("{dev} не в сети"));
         }
-        Ok(())
+        Ok(delivered)
     }
 
     async fn send_dc(&mut self, dev: &str, k: &str, body: Value) -> Result<()> {
@@ -615,7 +621,15 @@ impl Engine {
                 bad_since: None,
             },
         );
-        self.send_signal(dev, kind::RTC_OFFER, &RtcBody::sdp(&conn, &offer.sdp)).await
+        if !self.send_signal_to(dev, kind::RTC_OFFER, &RtcBody::sdp(&conn, &offer.sdp)).await? {
+            // Offer не дошёл — незачем 30 секунд ждать соединения, которого не будет: собеседник
+            // начнёт сам, когда вернётся в сеть, или мы повторим попытку.
+            if let Some(c) = self.conns.remove(dev) {
+                let _ = c.pc.close().await;
+            }
+            self.retry_at.insert(dev.to_owned(), Instant::now() + Duration::from_secs(1));
+        }
+        Ok(())
     }
 
     fn spawn_msg_poll(&self, dev: &str, conn: &str, dc: Arc<dyn DataChannel>) {
