@@ -37,7 +37,7 @@ Future<String> sha256(String path) async {
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  test('приложение ↔ тестовый клиент: сообщения и файл через libwebrtc', () async {
+  testWidgets('приложение ↔ тестовый клиент: сообщения и файл через libwebrtc', (tester) async {
     final dir = await Directory.systemTemp.createTemp('netlyro-e2e-');
     final e = Engine.I;
     e.rtc = RtcHost(e);
