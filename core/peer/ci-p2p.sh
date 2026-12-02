@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+# Испытание прямых соединений NetLyro в изолированных сетевых пространствах Linux (нужен root).
+#
+# Сеть:
+#   «интернет» — мост в пространстве wan, сеть 11.0.0.0/24. Адреса не из частных диапазонов,
+#   чтобы TURN работал с настройками по умолчанию (ретрансляция на частные адреса запрещена).
+#   Сеть изолирована: из пространств имён наружу маршрута нет.
+#     srv  11.0.0.1   — сервер NetLyro со встроенным TURN (systemd: 35 % ядра, 512 МБ, как слабый VPS)
+#     pubA 11.0.0.11, pubB 11.0.0.12 — клиенты с «белыми» адресами
+#     natA 11.0.0.21 ← lanA 10.1.0.2, natB 11.0.0.22 ← lanB 10.2.0.2 — клиенты за NAT
+#   NAT «конусный» — MASQUERADE (порт сохраняется, STUN помогает пробить NAT);
+#   NAT «симметричный» — MASQUERADE --random-fully (новый порт на каждого адресата, нужен TURN).
+#
+# Сценарии:
+#   1. прямое соединение: 20 сообщений и файл 1 ГБ;
+#   2. оба за конусным NAT: сообщения и файл 100 МБ — ожидается пара через STUN (srflx/prflx);
+#   3. оба за симметричным NAT: файл 1 ГБ через TURN, получатель аварийно завершается посередине
+#      (kill -9) и после перезапуска продолжает с места обрыва;
+#   4. симметричный NAT, у получателя на 12 секунд пропадает сеть посередине файла 300 МБ.
+set -euo pipefail
+
+NL=${NL:-/tmp/nlp2p}
+SRV=$NL/netlyro-server
+PEER=$NL/netlyro-peer
+PASS='пароль-испытания-p2p'
+export NETLYRO_ADMIN_PASSWORD='очень-длинный-пароль-администратора'
+RESULTS=$NL/results
+mkdir -p "$RESULTS"
+
+log() { echo "::notice::$*"; echo "=== $*"; }
+fail() { echo "::error::$*"; exit 1; }
+
+# ---------- сеть ----------
+
+attach() { # пространство, адрес в «интернете»
+  local ns=$1 ip=$2
+  ip netns add "$ns"
+  ip -n "$ns" link set lo up
+  ip link add "w-$ns" type veth peer name "e-$ns"
+  ip link set "w-$ns" netns wan
+  ip link set "e-$ns" netns "$ns"
+  ip -n "$ns" link set "e-$ns" name wan0
+  ip -n "$ns" addr add "$ip/24" dev wan0
+  ip -n "$ns" link set wan0 up
+  ip -n wan link set "w-$ns" master br0
+  ip -n wan link set "w-$ns" up
+}
+
+lan() { # маршрутизатор NAT, пространство клиента, сеть 10.x.0
+  local nat=$1 ns=$2 net=$3
+  ip netns add "$ns"
+  ip -n "$ns" link set lo up
+  ip link add "l-$ns" type veth peer name "r-$ns"
+  ip link set "l-$ns" netns "$ns"
+  ip link set "r-$ns" netns "$nat"
+  ip -n "$ns" link set "l-$ns" name eth0
+  ip -n "$ns" addr add "$net.2/24" dev eth0
+  ip -n "$ns" link set eth0 up
+  ip -n "$ns" route add default via "$net.1"
+  ip -n "$nat" link set "r-$ns" name lan0
+  ip -n "$nat" addr add "$net.1/24" dev lan0
+  ip -n "$nat" link set lan0 up
+  ip netns exec "$nat" sysctl -qw net.ipv4.ip_forward=1
+}
+
+nat_mode() { # cone | symmetric
+  for n in natA natB; do
+    ip netns exec "$n" iptables -t nat -F POSTROUTING
+    if [ "$1" = symmetric ]; then
+      ip netns exec "$n" iptables -t nat -A POSTROUTING -o wan0 -j MASQUERADE --random-fully
+    else
+      ip netns exec "$n" iptables -t nat -A POSTROUTING -o wan0 -j MASQUERADE
+    fi
+    ip netns exec "$n" conntrack -F >/dev/null 2>&1 || true
+  done
+  log "NAT: $1"
+}
+
+setup_net() {
+  ip netns add wan
+  ip -n wan link set lo up
+  ip -n wan link add br0 type bridge
+  ip -n wan link set br0 up
+  attach srv 11.0.0.1
+  attach pubA 11.0.0.11
+  attach pubB 11.0.0.12
+  attach natA 11.0.0.21
+  attach natB 11.0.0.22
+  lan natA lanA 10.1.0
+  lan natB lanB 10.2.0
+  ip netns exec lanA ping -c1 -W2 11.0.0.1 >/dev/null || fail "lanA не видит сервер"
+  ip netns exec pubB ping -c1 -W2 11.0.0.11 >/dev/null || fail "pubB не видит pubA"
+  if ip netns exec lanA ping -c1 -W1 10.2.0.2 >/dev/null 2>&1; then fail "сети за NAT не должны видеть друг друга"; fi
+  log "сеть готова"
+}
+
+# ---------- сервер ----------
+
+start_server() {
+  ip netns exec srv "$SRV" setup -data "$NL/srv" -yes -host 11.0.0.1 -listen 11.0.0.1:8443 -tls self \
+    -registration open -admin admin -turn builtin -turn-public-ip 11.0.0.1
+  systemd-run --unit=nlp2p -p CPUQuota=35% -p MemoryMax=512M -E GOMEMLIMIT=64MiB \
+    ip netns exec srv "$SRV" -data "$NL/srv"
+  for _ in $(seq 1 50); do
+    FP=$(ip netns exec srv "$SRV" info -data "$NL/srv" 2>/dev/null | sed -n 's/^Отпечаток сертификата: //p') || true
+    if [ -n "${FP:-}" ] && ip netns exec pubA bash -c 'exec 3<>/dev/tcp/11.0.0.1/8443' 2>/dev/null; then break; fi
+    sleep 0.2
+  done
+  [ -n "${FP:-}" ] || fail "сервер не запустился"
+  export FP
+  log "сервер запущен, отпечаток $FP"
+}
+
+server_pid() { systemctl show -p MainPID --value nlp2p; }
+
+# Замер процессора и памяти сервера раз в секунду (пока существует файл-флаг).
+sample_server() { # файл результата
+  local out=$1 pid
+  pid=$(server_pid)
+  touch "$NL/sampling"
+  python3 - "$pid" "$out" "$NL/sampling" <<'PY' &
+import os, sys, time, json
+pid, out, flag = sys.argv[1], sys.argv[2], sys.argv[3]
+hz = os.sysconf("SC_CLK_TCK")
+def cpu():
+    f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+    return int(f[11]) + int(f[12])
+def rss():
+    for l in open(f"/proc/{pid}/status"):
+        if l.startswith("VmRSS:"):
+            return int(l.split()[1]) / 1024
+samples, prev, t0 = [], cpu(), time.time()
+while os.path.exists(flag):
+    time.sleep(1)
+    c = cpu()
+    samples.append({"cpu": (c - prev) / hz * 100, "rss": rss()})
+    prev = c
+json.dump({"seconds": round(time.time() - t0), "cpu_avg": round(sum(s["cpu"] for s in samples) / max(len(samples), 1), 1),
+           "cpu_max": round(max([s["cpu"] for s in samples] or [0]), 1),
+           "rss_max_mb": round(max([s["rss"] for s in samples] or [0]), 1)}, open(out, "w"))
+PY
+  SAMPLER=$!
+}
+stop_sampling() { rm -f "$NL/sampling"; wait "$SAMPLER" || true; }
+
+# ---------- клиенты ----------
+
+register() { # пространство, логин
+  ip netns exec "$1" "$PEER" register --server 11.0.0.1:8443 --fp "$FP" --data "$NL/u/$2" --login "$2" --password "$PASS" --name "$2"
+}
+
+run_peer() { # пространство, логин, собеседник, отчёт, остальные параметры…
+  local ns=$1 me=$2 peer=$3 rep=$4
+  shift 4
+  exec ip netns exec "$ns" "$PEER" run --server 11.0.0.1:8443 --fp "$FP" --data "$NL/u/$me" --password "$PASS" \
+    --peer "$peer" --download "$NL/u/$me/dl" --timeout 900 --report "$rep" "$@" >"$rep.out" 2>"$rep.log"
+}
+
+part_size() { # логин получателя
+  local f
+  f=$(ls "$NL/u/$1/dl"/.*.netlyro.part 2>/dev/null | head -1) || true
+  [ -n "$f" ] && stat -c %s "$f" || echo 0
+}
+
+wait_part() { # логин, байт, тайм-аут (с)
+  for _ in $(seq 1 $(( $3 * 5 ))); do
+    [ "$(part_size "$1")" -ge "$2" ] && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+check_file() { # логин получателя, исходный файл
+  local got
+  got=$(ls "$NL/u/$1/dl"/ 2>/dev/null | grep -v '^\.' | head -1) || true
+  [ -n "$got" ] || fail "$1: файл не сохранён"
+  [ "$(sha256sum < "$NL/u/$1/dl/$got")" = "$(sha256sum < "$2")" ] || fail "$1: SHA-256 не совпал с исходным"
+  echo "SHA-256 совпал: $got"
+  rm -f "$NL/u/$1/dl/$got"
+}
+
+jq_ok() { python3 -c "import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r['ok'] else 1)" "$1"; }
+
+pair_of() { # отчёт → «local↔remote» первого соединения
+  python3 -c "import json,sys; c=json.load(open(sys.argv[1]))['connections']; print(','.join(x['local']+'↔'+x['remote'] for x in c))" "$1"
+}
+
+show() { # имя, отчёт
+  echo "----- $1"; cat "$2.out" || true; echo "----- журнал $1"; tail -40 "$2.log" || true
+}
+
+wait_pair() { # pid1 pid2 имя1 отчёт1 имя2 отчёт2
+  local rc=0
+  wait "$1" || rc=1
+  wait "$2" || rc=1
+  if [ $rc -ne 0 ]; then show "$3" "$4"; show "$5" "$6"; fail "сценарий не прошёл"; fi
+}
+
+# ---------- сценарии ----------
+
+scenario_direct() {
+  log "Сценарий 1: прямое соединение, 20 сообщений, файл 1 ГБ"
+  register pubA alice; register pubB bob
+  run_peer pubB bob alice "$RESULTS/1-bob.json" --expect-messages 20 --expect-file & local b=$!
+  run_peer pubA alice bob "$RESULTS/1-alice.json" --send-messages 20 --send-file "$NL/big.bin" & local a=$!
+  wait_pair $a $b alice "$RESULTS/1-alice.json" bob "$RESULTS/1-bob.json"
+  check_file bob "$NL/big.bin"
+  local p; p=$(pair_of "$RESULTS/1-bob.json"); echo "пара: $p"
+  [[ -n "$p" && "$p" != *relay* ]] || fail "ожидалось прямое соединение без TURN, получено $p"
+}
+
+scenario_cone() {
+  nat_mode cone
+  log "Сценарий 2: оба за конусным NAT — через STUN"
+  register lanA carol; register lanB dave
+  run_peer lanB dave carol "$RESULTS/2-dave.json" --expect-messages 10 --expect-file & local b=$!
+  run_peer lanA carol dave "$RESULTS/2-carol.json" --send-messages 10 --send-file "$NL/mid.bin" & local a=$!
+  wait_pair $a $b carol "$RESULTS/2-carol.json" dave "$RESULTS/2-dave.json"
+  check_file dave "$NL/mid.bin"
+  local p; p=$(pair_of "$RESULTS/2-dave.json"); echo "пара: $p"
+  [[ "$p" != *relay* && "$p" != *host* ]] || fail "ожидалась пара через STUN (srflx/prflx), получено $p"
+}
+
+scenario_symmetric_kill() {
+  nat_mode symmetric
+  log "Сценарий 3: симметричный NAT — TURN, 1 ГБ, аварийное завершение получателя посередине"
+  register lanA erin; register lanB frank
+  sample_server "$RESULTS/3-server.json"
+  run_peer lanB frank erin "$RESULTS/3-frank-1.json" --expect-file & local b=$!
+  run_peer lanA erin frank "$RESULTS/3-erin.json" --send-file "$NL/big.bin" & local a=$!
+  wait_part frank $((400 * 1024 * 1024)) 600 || { show erin "$RESULTS/3-erin.json"; show frank "$RESULTS/3-frank-1.json"; fail "передача не дошла до 400 МБ"; }
+  kill -9 $b || true
+  wait $b 2>/dev/null || true
+  log "получатель аварийно завершён на $(( $(part_size frank) / 1024 / 1024 )) МБ, перезапуск через 3 с"
+  sleep 3
+  run_peer lanB frank erin "$RESULTS/3-frank-2.json" --expect-file & b=$!
+  wait_pair $a $b erin "$RESULTS/3-erin.json" frank "$RESULTS/3-frank-2.json"
+  stop_sampling
+  check_file frank "$NL/big.bin"
+  local p; p=$(pair_of "$RESULTS/3-frank-2.json"); echo "пара: $p"
+  [[ "$p" == *relay* ]] || fail "ожидалось соединение через TURN (relay), получено $p"
+  python3 - "$RESULTS/3-frank-2.json" <<'PY'
+import json, sys
+f = json.load(open(sys.argv[1]))["file"]
+assert f["verified"] and f["resumed_from_chunk"] > 0, f
+print(f"продолжено с куска {f['resumed_from_chunk']}, в этот раз получено {f['bytes_this_run'] / 1048576:.0f} МБ")
+PY
+}
+
+scenario_flap() {
+  log "Сценарий 4: симметричный NAT, у получателя на 12 секунд пропадает сеть"
+  register lanA gina; register lanB hank
+  run_peer lanB hank gina "$RESULTS/4-hank.json" --expect-file & local b=$!
+  run_peer lanA gina hank "$RESULTS/4-gina.json" --send-file "$NL/flap.bin" & local a=$!
+  wait_part hank $((100 * 1024 * 1024)) 600 || { show gina "$RESULTS/4-gina.json"; show hank "$RESULTS/4-hank.json"; fail "передача не дошла до 100 МБ"; }
+  ip -n natB link set wan0 down
+  log "сеть получателя выключена на $(( $(part_size hank) / 1024 / 1024 )) МБ"
+  sleep 12
+  ip -n natB link set wan0 up
+  log "сеть получателя включена"
+  wait_pair $a $b gina "$RESULTS/4-gina.json" hank "$RESULTS/4-hank.json"
+  check_file hank "$NL/flap.bin"
+  python3 - "$RESULTS/4-hank.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert len(r["connections"]) >= 2, "ожидалось новое соединение после обрыва"
+print(f"соединений: {len(r['connections'])}, продолжено с куска {r['file']['resumed_from_chunk']}")
+PY
+}
+
+summary() {
+  python3 - "$RESULTS" <<'PY' | tee "$RESULTS/summary.md"
+import json, os, sys
+d = sys.argv[1]
+def load(n):
+    p = os.path.join(d, n)
+    return json.load(open(p)) if os.path.exists(p) else None
+rows = [("1. Прямое соединение", "1-bob.json"), ("2. Конусный NAT (STUN)", "2-dave.json"),
+        ("3. Симметричный NAT (TURN), получатель упал и продолжил", "3-frank-2.json"),
+        ("4. Симметричный NAT, сеть пропала на 12 с", "4-hank.json")]
+print("| Сценарий | Пара кандидатов | Соединений | Файл | Скорость | Продолжено с куска | SHA-256 |")
+print("|---|---|---|---|---|---|---|")
+for name, f in rows:
+    r = load(f)
+    if not r:
+        continue
+    c = r["connections"]
+    fi = r.get("file") or {}
+    pair = f"{c[-1]['local']}↔{c[-1]['remote']}" if c else "—"
+    size = f"{fi.get('size', 0) / 1048576:.0f} МБ" if fi else "—"
+    speed = f"{fi.get('mbit_s', 0):.0f} Мбит/с" if fi else "—"
+    print(f"| {name} | {pair} | {len(c)} | {size} | {speed} | {fi.get('resumed_from_chunk', 0)} | {'совпал' if fi.get('verified') else '—'} |")
+s = load("3-server.json")
+if s:
+    print(f"\nСервер во время сценария 3 (TURN, 35 % ядра, 512 МБ): процессор в среднем {s['cpu_avg']} %, "
+          f"максимум {s['cpu_max']} %, память до {s['rss_max_mb']} МБ, {s['seconds']} с.")
+PY
+}
+
+case "${1:-all}" in
+  all)
+    setup_net
+    start_server
+    head -c $((1024 * 1024 * 1024)) /dev/urandom > "$NL/big.bin"
+    head -c $((100 * 1024 * 1024)) /dev/urandom > "$NL/mid.bin"
+    head -c $((300 * 1024 * 1024)) /dev/urandom > "$NL/flap.bin"
+    scenario_direct
+    scenario_cone
+    scenario_symmetric_kill
+    scenario_flap
+    summary
+    ;;
+  summary) summary ;;
+  *) fail "неизвестный режим $1" ;;
+esac

@@ -10,6 +10,14 @@ description = "Общее ядро NetLyro: ключи, Olm, подписанн�
 [lib]
 name = "netlyro_core"
 
+[workspace]
+members = [".", "peer"]
+
+[features]
+default = ["net"]
+# Связь с сервером-координатором (HTTPS и WebSocket).
+net = ["dep:tokio", "dep:tokio-rustls", "dep:rustls", "dep:webpki-roots", "dep:tokio-tungstenite", "dep:futures-util"]
+
 [dependencies]
 # Olm (Double Ratchet) и ECIES; libolm-совместимость не нужна — меньше кода
 vodozemac = { version = "0.11.2", default-features = false, features = ["precomputed-tables"] }
@@ -26,6 +34,12 @@ thiserror = "2"
 zeroize = { version = "1", features = ["derive"] }
 # SQLite с шифрованием всей базы (SQLCipher); OpenSSL собирается из исходников — одинаково на всех системах
 rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros", "io-util"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
+webpki-roots = { version = "1", optional = true }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
@@ -35,6 +49,7 @@ secret-service = { version = "6", features = ["crypto-rust"] }
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 
 [profile.release]
 lto = "thin"
