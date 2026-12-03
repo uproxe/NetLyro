@@ -42,6 +42,8 @@ impl Core {
                 "path": row.as_ref().map(|r| r.path.clone()).unwrap_or_default(),
                 "error": row.as_ref().map(|r| r.error.clone()).unwrap_or_default(),
             });
+        } else if m.kind == "call" {
+            v["call"] = serde_json::from_str(&m.body).unwrap_or_default();
         } else {
             v["text"] = json!(m.body);
         }
@@ -228,11 +230,17 @@ impl Core {
     pub async fn chat_read(&mut self, chat: &str) -> Result<Value> {
         let at = now_ms();
         let upto = self.lamport.max(self.db().max_lamport()?);
-        let ids = self.db().mark_read_upto(chat, upto, at)?;
+        let mut ids = self.db().mark_read_upto(chat, upto, at)?;
         if ids.is_empty() {
             return Ok(json!({"read": 0}));
         }
         self.journal("rd", "", json!({"chat": chat, "upto": upto, "at": at})).await?;
+        // Записи о звонках у каждого свои — собеседнику об их прочтении знать незачем.
+        ids.retain(|id| self.db().msg_get(id).ok().flatten().is_none_or(|m| m.kind != "call"));
+        if ids.is_empty() {
+            self.emit("chats", json!({}));
+            return Ok(json!({"read": 0}));
+        }
         if let Some(c) = self.contacts.get(chat) {
             let devices: Vec<String> = c.trust.devices.iter().map(|d| d.id.clone()).collect();
             for dev in devices {

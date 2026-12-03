@@ -226,6 +226,12 @@ impl RtcHost for NoRtc {
     }
     async fn close_channel(&self, _: &str, _: &str) {}
     async fn close(&self, _: &str) {}
+    async fn create_call(&self, _: &str, _: &[IceServer], _: bool) -> Result<()> {
+        Err(Error::Net("нет WebRTC".into()))
+    }
+    async fn set_muted(&self, _: &str, _: bool) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]

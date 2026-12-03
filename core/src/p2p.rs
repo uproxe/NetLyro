@@ -102,6 +102,74 @@ impl RtcBody {
     }
 }
 
+/// Звонок: сколько вызывающий ждёт ответа.
+pub const CALL_RING_SECS: u64 = 45;
+/// Сколько звонит входящий, если от вызывающего больше ничего не пришло.
+pub const CALL_INCOMING_SECS: u64 = 60;
+/// Сколько ждать установления соединения звонка после ответа.
+pub const CALL_CONNECT_SECS: u64 = 30;
+/// Через сколько секунд без связи звонок завершается (до этого — попытки восстановить соединение).
+pub const CALL_LOST_SECS: u64 = 20;
+
+/// Тело конвертов звонка (`call.*`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallBody {
+    /// Номер звонка (случайный, его выбирает вызывающий).
+    pub call: String,
+    /// Соединение звонка (`call.accept`, `call.answer`, `call.ice`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<IceCandidate>,
+    /// Причина отказа или завершения.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Вид звонка (`audio`) — в `call.invite`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<String>,
+}
+
+impl CallBody {
+    pub fn new(call: &str) -> Self {
+        Self { call: call.into(), conn: None, sdp: None, candidate: None, reason: None, media: None }
+    }
+    pub fn conn(mut self, conn: &str) -> Self {
+        self.conn = Some(conn.into());
+        self
+    }
+    pub fn sdp(mut self, sdp: &str) -> Self {
+        self.sdp = Some(sdp.into());
+        self
+    }
+    pub fn candidate(mut self, c: IceCandidate) -> Self {
+        self.candidate = Some(c);
+        self
+    }
+    pub fn reason(mut self, r: &str) -> Self {
+        self.reason = Some(r.into());
+        self
+    }
+    pub fn media(mut self, m: &str) -> Self {
+        self.media = Some(m.into());
+        self
+    }
+
+    /// Номер звонка и соединения — короткие строки.
+    pub fn check(&self) -> Result<()> {
+        let ok = |s: &str| !s.is_empty() && s.len() <= 64;
+        if !ok(&self.call) || self.conn.as_deref().is_some_and(|c| !ok(c)) {
+            return Err(Error::Invalid("номер звонка или соединения".into()));
+        }
+        if self.reason.as_deref().is_some_and(|r| r.len() > 64) {
+            return Err(Error::Invalid("причина".into()));
+        }
+        Ok(())
+    }
+}
+
 /// Поле `data` запроса `signal`: base64 от JSON сообщения Olm.
 pub fn encode_signal(w: &WireOlm) -> String {
     b64(serde_json::to_vec(w).expect("сериализация"))

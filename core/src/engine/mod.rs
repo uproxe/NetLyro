@@ -6,6 +6,7 @@
 //! соединения, передачи файлов. Долгие операции (подключение к серверу, чтение файла) идут в
 //! отдельных задачах и возвращают результат в цикл.
 
+mod call;
 mod chat;
 mod contacts;
 pub mod db;
@@ -168,6 +169,8 @@ pub(crate) struct Core {
     pub xfer: xfer::Transfers,
     pub sync: sync::SyncState,
     pub link: link::LinkState,
+    /// Текущий звонок (один на устройство).
+    pub call: Option<call::Call>,
     pub settings: Settings,
     pub lamport: i64,
     pub last_cleanup: Option<Instant>,
@@ -210,6 +213,7 @@ pub fn start(cfg: Config, host: Arc<dyn RtcHost>, out: Arc<dyn Output>) -> Resul
         xfer: xfer::Transfers::default(),
         sync: sync::SyncState::default(),
         link: link::LinkState::default(),
+        call: None,
         settings: Settings::default(),
         lamport: 0,
         last_cleanup: None,
@@ -430,6 +434,7 @@ impl Core {
                 }
             }
         }
+        self.call_shutdown().await;
         self.peers_close_all().await;
         let _ = self.save_olm();
         if let Some(ws) = &self.ws {
@@ -457,6 +462,7 @@ impl Core {
         if self.acct.is_none() || self.need_password || self.net.must_change_password {
             return Ok(());
         }
+        self.call_tick().await;
         self.peers_tick().await?;
         self.sync_tick().await;
         self.files_tick().await;
@@ -535,6 +541,12 @@ impl Core {
                 self.net_changed().await;
                 Ok(json!({}))
             }
+            "call.start" => self.call_start(&s("chat")).await,
+            "call.accept" => self.call_accept(&s("id")).await,
+            "call.reject" => self.call_reject(&s("id")).await,
+            "call.hangup" => self.call_hangup(&s("id")).await,
+            "call.mute" => self.call_mute(&s("id"), b["muted"].as_bool().unwrap_or(false)).await,
+            "call.get" => Ok(self.call_json()),
             "debug.connections" => Ok(self.peers_debug()),
             _ => Err(Error::Invalid(format!("неизвестный запрос {op}"))),
         }

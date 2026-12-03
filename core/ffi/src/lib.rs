@@ -255,6 +255,17 @@ impl RtcHost for DartHost {
         self.close_lanes(conn, None);
         let _ = self.call("close", json!({"conn": conn}), T_SHORT).await;
     }
+
+    async fn create_call(&self, conn: &str, ice: &[IceServer], relay_only: bool) -> Result<()> {
+        // Включение микрофона и звука на некоторых системах занимает несколько секунд.
+        self.call("create_call", json!({"conn": conn, "ice": ice, "relay_only": relay_only}), Duration::from_secs(30))
+            .await
+            .map(|_| ())
+    }
+
+    async fn set_muted(&self, conn: &str, muted: bool) -> Result<()> {
+        self.call("set_muted", json!({"conn": conn, "muted": muted}), T_SHORT).await.map(|_| ())
+    }
 }
 
 struct Bridge {

@@ -19,6 +19,30 @@ fn встречный_вызов() {
 }
 
 #[test]
+fn конверты_звонка() {
+    let ice = IceCandidate {
+        candidate: "candidate:1 1 udp 2130706431 10.0.0.2 50000 typ host".into(),
+        sdp_mid: Some("0".into()),
+        sdp_mline_index: Some(0),
+        username_fragment: None,
+    };
+    let b = CallBody::new("звонок-1").conn("c1").candidate(ice);
+    let v = serde_json::to_value(&b).unwrap();
+    assert_eq!(v["call"], "звонок-1");
+    assert!(v.get("sdp").is_none() && v.get("reason").is_none(), "пустые поля не передаются: {v}");
+    let back: CallBody = serde_json::from_value(v).unwrap();
+    assert_eq!(back, b);
+    back.check().unwrap();
+    // Лишние поля и слишком длинные номера отвергаются.
+    assert!(serde_json::from_value::<CallBody>(serde_json::json!({"call": "x", "лишнее": 1})).is_err());
+    assert!(CallBody::new(&"x".repeat(65)).check().is_err());
+    assert!(CallBody::new("").check().is_err());
+    assert!(CallBody::new("x").conn("").check().is_err());
+    assert!(CallBody::new("x").reason(&"r".repeat(65)).check().is_err());
+    assert!(CALL_RING_SECS < CALL_INCOMING_SECS, "входящий звонит дольше, чем ждёт вызывающий");
+}
+
+#[test]
 fn кадры_и_сигнализация() {
     let w = WireOlm { t: 1, body: "QUJD".into() };
     assert_eq!(decode_signal(&encode_signal(&w)).unwrap(), w);

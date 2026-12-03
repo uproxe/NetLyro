@@ -88,4 +88,10 @@ pub trait RtcHost: Send + Sync + 'static {
     async fn send_binary(&self, conn: &str, label: &str, data: &[u8]) -> Result<()>;
     async fn close_channel(&self, conn: &str, label: &str);
     async fn close(&self, conn: &str);
+    /// Новое соединение для звонка: одна аудиодорожка с микрофона (Opus), звук собеседника хозяин
+    /// воспроизводит сам. `offer`, `answer`, `set_answer`, `add_candidate` и `close` работают с ним так
+    /// же, только `offer` не создаёт канал `msg`.
+    async fn create_call(&self, conn: &str, ice: &[IceServer], relay_only: bool) -> Result<()>;
+    /// Выключить (`true`) или включить микрофон в звонке.
+    async fn set_muted(&self, conn: &str, muted: bool) -> Result<()>;
 }

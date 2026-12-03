@@ -48,7 +48,7 @@ impl Core {
         self.contacts.values().find_map(|c| c.trust.device(dev).map(|d| (c.trust.login.clone(), d.clone(), false)))
     }
 
-    fn dev_online(&self, dev: &str) -> bool {
+    pub(crate) fn dev_online(&self, dev: &str) -> bool {
         self.online.values().any(|v| v.iter().any(|d| d == dev))
     }
 
@@ -224,7 +224,7 @@ impl Core {
     }
 
     /// Olm-сессия с устройством (одноразовый ключ — с сервера).
-    async fn ensure_session(&mut self, dev: &str) -> Result<ListedDevice> {
+    pub(crate) async fn ensure_session(&mut self, dev: &str) -> Result<ListedDevice> {
         let (_, d, _) =
             self.device_owner(dev).ok_or_else(|| Error::Invalid(format!("неизвестное устройство {dev}")))?;
         let curve = parse_curve(&d.curve)?;
@@ -248,8 +248,13 @@ impl Core {
 
     /// Сигнализация через сервер; `Ok(false)` — устройство не в сети.
     pub async fn send_signal(&mut self, dev: &str, k: &str, body: &RtcBody) -> Result<bool> {
+        self.send_signal_json(dev, k, serde_json::to_value(body)?).await
+    }
+
+    /// Любой конверт через сервер (сигнализация соединений и звонков); `Ok(false)` — устройство не в сети.
+    pub async fn send_signal_json(&mut self, dev: &str, k: &str, body: Value) -> Result<bool> {
         let d = self.ensure_session(dev).await?;
-        let w = self.seal_for(dev, &d, k, serde_json::to_value(body)?)?;
+        let w = self.seal_for(dev, &d, k, body)?;
         self.ws()?.signal(dev, &encode_signal(&w)).await
     }
 
@@ -364,6 +369,10 @@ impl Core {
                 let b: RtcBody = serde_json::from_value(env.body)?;
                 self.on_rtc_signal(dev, &env.kind, b).await
             }
+            k if k.starts_with("call.") => {
+                let b: CallBody = serde_json::from_value(env.body)?;
+                self.on_call_signal(dev, &owner, k, b).await
+            }
             other => {
                 tracing_log(&format!("через сервер пришёл неожиданный конверт {other}"));
                 Ok(())
@@ -469,6 +478,9 @@ impl Core {
             | RtcEvent::ChannelClosed { conn, .. }
             | RtcEvent::Pair { conn, .. } => conn.clone(),
         };
+        if self.call.as_ref().is_some_and(|c| c.conn.as_deref() == Some(conn.as_str())) {
+            return self.on_call_rtc(ev).await;
+        }
         let Some(dev) = self.peers.by_conn.get(&conn).cloned() else { return Ok(()) };
         match ev {
             RtcEvent::Candidate { candidate, .. } => {

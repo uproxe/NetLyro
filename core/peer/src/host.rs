@@ -3,23 +3,33 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use netlyro_core::client::IceServer;
 use netlyro_core::engine::{ConnState, EngineHandle, RtcEvent, RtcHost};
 use netlyro_core::p2p::{BUFFER_HIGH, BUFFER_LOW, IceCandidate, MSG_CHANNEL};
 use netlyro_core::{Error, Result};
 use rtc::ice::mdns::MulticastDnsMode;
+use rtc::media::Sample;
+use rtc::media_stream::MediaStreamTrack;
+use rtc::peer_connection::configuration::media_engine::MIME_TYPE_OPUS;
+use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind};
 use tokio::sync::oneshot;
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit, RTCDataChannelState};
+use webrtc::media_stream::Track;
+use webrtc::media_stream::track_local::TrackLocal;
+use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
+use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::peer_connection::{
-    PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceCandidateInit,
-    RTCIceServer, RTCIceTransportPolicy, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription,
-    RTCStatsReportEntry, SettingEngineBuilder, StatsSelector,
+    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
+    RTCIceCandidateInit, RTCIceServer, RTCIceTransportPolicy, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
+    RTCSessionDescription, RTCStatsReportEntry, SettingEngineBuilder, StatsSelector,
 };
+use webrtc::rtp_transceiver::RtpSender;
 
 use crate::log;
 
@@ -33,6 +43,34 @@ pub struct ConnReport {
     pub connect_ms: u128,
 }
 
+/// Звук звонка — счётчики для отчёта CI.
+#[derive(Default, Debug, Clone, serde::Serialize)]
+pub struct AudioReport {
+    pub tx_packets: u64,
+    pub rx_packets: u64,
+    pub rx_bytes: u64,
+}
+
+#[derive(Default)]
+struct AudioCounters {
+    tx: AtomicU64,
+    rx: AtomicU64,
+    rx_bytes: AtomicU64,
+}
+
+/// Дорожка звонка. Микрофона у тестового клиента нет — он шлёт кадры Opus с тишиной каждые 20 мс
+/// (как настоящий кодек при молчании), этого хватает, чтобы проверить путь SRTP в обе стороны.
+struct CallMedia {
+    track: Arc<TrackLocalStaticSample>,
+    sender: Option<Arc<dyn RtpSender>>,
+    muted: Arc<AtomicBool>,
+    counters: Arc<AudioCounters>,
+    sending: bool,
+}
+
+/// Кадр Opus с тишиной на 20 мс (CELT, полная полоса).
+const OPUS_SILENCE: &[u8] = &[0xF8, 0xFF, 0xFE];
+
 struct Pc {
     pc: Arc<dyn PeerConnection>,
     offerer: bool,
@@ -41,6 +79,7 @@ struct Pc {
     channels: HashMap<String, Arc<dyn DataChannel>>,
     open: HashSet<String>,
     waiters: HashMap<String, Vec<oneshot::Sender<()>>>,
+    call: Option<CallMedia>,
 }
 
 pub struct Host {
@@ -49,6 +88,7 @@ pub struct Host {
     engine: OnceLock<EngineHandle>,
     pcs: Mutex<HashMap<String, Pc>>,
     reports: Mutex<Vec<ConnReport>>,
+    audio: Mutex<HashMap<String, Arc<AudioCounters>>>,
 }
 
 fn net_err(e: impl std::fmt::Display) -> Error {
@@ -130,6 +170,24 @@ impl PeerConnectionEventHandler for Handler {
             Err(e) => log(format!("канал без метки: {e}")),
         }
     }
+
+    async fn on_track(&self, track: Arc<dyn TrackRemote>) {
+        let Some(host) = self.host.upgrade() else { return };
+        let counters = host.audio.lock().unwrap().entry(self.conn.clone()).or_default().clone();
+        log(format!("звонок {}: пришла дорожка собеседника", self.conn));
+        tokio::spawn(async move {
+            while let Some(ev) = track.poll().await {
+                match ev {
+                    TrackRemoteEvent::OnRtpPacket(p) => {
+                        counters.rx.fetch_add(1, Ordering::Relaxed);
+                        counters.rx_bytes.fetch_add(p.payload.len() as u64, Ordering::Relaxed);
+                    }
+                    TrackRemoteEvent::OnEnded => break,
+                    _ => {}
+                }
+            }
+        });
+    }
 }
 
 impl Host {
@@ -140,7 +198,90 @@ impl Host {
             engine: OnceLock::new(),
             pcs: Mutex::new(HashMap::new()),
             reports: Mutex::new(vec![]),
+            audio: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Счётчики звука звонка по номеру соединения (остаются и после его закрытия).
+    pub fn audio_report(&self, conn: &str) -> Option<AudioReport> {
+        self.audio.lock().unwrap().get(conn).map(|c| AudioReport {
+            tx_packets: c.tx.load(Ordering::Relaxed),
+            rx_packets: c.rx.load(Ordering::Relaxed),
+            rx_bytes: c.rx_bytes.load(Ordering::Relaxed),
+        })
+    }
+
+    /// Добавить дорожку звонка в соединение (перед offer или answer — так её точно свяжут с секцией
+    /// звука в SDP).
+    async fn attach_audio(&self, conn: &str) -> Result<()> {
+        let (pc, track) = {
+            let pcs = self.pcs.lock().unwrap();
+            let p = pcs.get(conn).ok_or_else(|| Error::Net(format!("нет соединения {conn}")))?;
+            match &p.call {
+                Some(m) if m.sender.is_none() => (p.pc.clone(), m.track.clone()),
+                _ => return Ok(()),
+            }
+        };
+        let sender = pc.add_track(Arc::clone(&track) as Arc<dyn TrackLocal>).await.map_err(net_err)?;
+        if let Some(m) = self.pcs.lock().unwrap().get_mut(conn).and_then(|p| p.call.as_mut()) {
+            m.sender = Some(sender);
+        }
+        Ok(())
+    }
+
+    /// Соединение звонка установлено: слать кадры каждые 20 мс, пока оно открыто.
+    fn start_audio(&self, conn: &str) {
+        let (track, sender, muted, counters) = {
+            let mut pcs = self.pcs.lock().unwrap();
+            let Some(m) = pcs.get_mut(conn).and_then(|p| p.call.as_mut()) else { return };
+            let Some(sender) = m.sender.clone() else { return };
+            if m.sending {
+                return;
+            }
+            m.sending = true;
+            (m.track.clone(), sender, m.muted.clone(), m.counters.clone())
+        };
+        let me = self.me.clone();
+        let conn = conn.to_owned();
+        tokio::spawn(async move {
+            let pt = match sender.get_parameters().await {
+                Ok(p) => p.rtp_parameters.codecs.first().map(|c| c.payload_type),
+                Err(e) => {
+                    log(format!("звонок {conn}: параметры отправителя: {e}"));
+                    None
+                }
+            };
+            let ssrc = track.ssrcs().await.first().copied();
+            let (Some(pt), Some(ssrc)) = (pt, ssrc) else {
+                log(format!("звонок {conn}: нет кодека или SSRC — звук не отправляется"));
+                return;
+            };
+            let mut tick = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                tick.tick().await;
+                let alive = me.upgrade().is_some_and(|h| h.pcs.lock().unwrap().contains_key(&conn));
+                if !alive {
+                    break;
+                }
+                if muted.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let sample = Sample {
+                    data: Bytes::from_static(OPUS_SILENCE),
+                    duration: Duration::from_millis(20),
+                    ..Sample::new(Instant::now())
+                };
+                match track.sample_writer(ssrc, pt).write_sample(&sample).await {
+                    Ok(()) => {
+                        counters.tx.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        log(format!("звонок {conn}: звук не отправлен: {e}"));
+                        break;
+                    }
+                }
+            }
+        });
     }
 
     pub fn attach(&self, h: EngineHandle) {
@@ -224,6 +365,7 @@ impl Host {
             connect_ms: ms,
         });
         self.emit(RtcEvent::Pair { conn: conn.to_owned(), local, remote });
+        self.start_audio(conn);
     }
 
     /// Канал (свой или открытый собеседником): запомнить и читать события.
@@ -294,9 +436,8 @@ impl Host {
     }
 }
 
-#[async_trait]
-impl RtcHost for Host {
-    async fn create(&self, conn: &str, ice: &[IceServer], relay_only: bool) -> Result<()> {
+impl Host {
+    async fn build(&self, conn: &str, ice: &[IceServer], relay_only: bool, media: Option<MediaEngine>) -> Result<()> {
         // webrtc-rs: STUN и TURN по UDP (TURN по TCP в тестовом клиенте не нужен).
         let servers: Vec<RTCIceServer> = ice
             .iter()
@@ -321,14 +462,15 @@ impl RtcHost for Host {
             .with_multicast_dns_mode(MulticastDnsMode::Disabled)
             .with_relay_acceptance_min_wait(Some(Duration::from_secs(5)))
             .build();
-        let pc = PeerConnectionBuilder::new()
+        let mut b = PeerConnectionBuilder::new()
             .with_configuration(cfg)
             .with_setting_engine(settings)
             .with_handler(Arc::new(Handler { host: self.me.clone(), conn: conn.to_owned() }))
-            .with_udp_addrs(vec![format!("{}:0", self.bind)])
-            .build()
-            .await
-            .map_err(net_err)?;
+            .with_udp_addrs(vec![format!("{}:0", self.bind)]);
+        if let Some(m) = media {
+            b = b.with_media_engine(m);
+        }
+        let pc = b.build().await.map_err(net_err)?;
         self.pcs.lock().unwrap().insert(
             conn.to_owned(),
             Pc {
@@ -339,15 +481,87 @@ impl RtcHost for Host {
                 channels: HashMap::new(),
                 open: HashSet::new(),
                 waiters: HashMap::new(),
+                call: None,
             },
         );
         Ok(())
     }
 
+    fn is_call(&self, conn: &str) -> bool {
+        self.pcs.lock().unwrap().get(conn).is_some_and(|p| p.call.is_some())
+    }
+}
+
+/// SSRC дорожки из номера соединения (он случайный).
+fn ssrc_for(conn: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in conn.bytes() {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    h.max(1)
+}
+
+#[async_trait]
+impl RtcHost for Host {
+    async fn create(&self, conn: &str, ice: &[IceServer], relay_only: bool) -> Result<()> {
+        self.build(conn, ice, relay_only, None).await
+    }
+
+    async fn create_call(&self, conn: &str, ice: &[IceServer], relay_only: bool) -> Result<()> {
+        let mut media = MediaEngine::default();
+        media.register_default_codecs().map_err(net_err)?;
+        self.build(conn, ice, relay_only, Some(media)).await?;
+        let track = TrackLocalStaticSample::new(
+            Instant::now(),
+            MediaStreamTrack::new(
+                format!("netlyro-{conn}"),
+                format!("audio-{conn}"),
+                "микрофон".to_owned(),
+                RtpCodecKind::Audio,
+                vec![RTCRtpEncodingParameters {
+                    rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(ssrc_for(conn)), ..Default::default() },
+                    codec: RTCRtpCodec {
+                        mime_type: MIME_TYPE_OPUS.to_owned(),
+                        clock_rate: 48000,
+                        channels: 2,
+                        sdp_fmtp_line: String::new(),
+                        rtcp_feedback: vec![],
+                    },
+                    ..Default::default()
+                }],
+            ),
+        )
+        .map_err(net_err)?;
+        let counters = self.audio.lock().unwrap().entry(conn.to_owned()).or_default().clone();
+        if let Some(p) = self.pcs.lock().unwrap().get_mut(conn) {
+            p.call = Some(CallMedia {
+                track: Arc::new(track),
+                sender: None,
+                muted: Arc::new(AtomicBool::new(false)),
+                counters,
+                sending: false,
+            });
+        }
+        log(format!("звонок: соединение {conn} с дорожкой Opus"));
+        Ok(())
+    }
+
+    async fn set_muted(&self, conn: &str, muted: bool) -> Result<()> {
+        let pcs = self.pcs.lock().unwrap();
+        let m = pcs.get(conn).and_then(|p| p.call.as_ref()).ok_or_else(|| Error::Net(format!("нет звонка {conn}")))?;
+        m.muted.store(muted, Ordering::Relaxed);
+        Ok(())
+    }
+
     async fn offer(&self, conn: &str) -> Result<String> {
         let pc = self.pc(conn)?;
-        let msg = pc.create_data_channel(MSG_CHANNEL, Some(RTCDataChannelInit::default())).await.map_err(net_err)?;
-        self.adopt(conn, MSG_CHANNEL, msg);
+        if self.is_call(conn) {
+            self.attach_audio(conn).await?;
+        } else {
+            let msg =
+                pc.create_data_channel(MSG_CHANNEL, Some(RTCDataChannelInit::default())).await.map_err(net_err)?;
+            self.adopt(conn, MSG_CHANNEL, msg);
+        }
         let offer = pc.create_offer(None).await.map_err(net_err)?;
         pc.set_local_description(offer.clone()).await.map_err(net_err)?;
         if let Some(p) = self.pcs.lock().unwrap().get_mut(conn) {
@@ -361,6 +575,7 @@ impl RtcHost for Host {
         pc.set_remote_description(RTCSessionDescription::offer(offer_sdp.to_owned()).map_err(net_err)?)
             .await
             .map_err(net_err)?;
+        self.attach_audio(conn).await?;
         let answer = pc.create_answer(None).await.map_err(net_err)?;
         pc.set_local_description(answer.clone()).await.map_err(net_err)?;
         Ok(answer.sdp)

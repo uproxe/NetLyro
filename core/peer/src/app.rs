@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
-use crate::host::{ConnReport, Host};
+use crate::host::{AudioReport, ConnReport, Host};
 use crate::log;
 
 /// Итог запуска (пишется в JSON для CI).
@@ -31,7 +31,25 @@ pub struct Report {
     pub own_from_other_device: u32,
     pub file: Option<FileReport>,
     pub approved_device: bool,
+    pub calls: Vec<CallReport>,
     pub seconds: f64,
+}
+
+/// Звонок (по событию `call` с состоянием `ended`).
+#[derive(Default, Debug, Clone, serde::Serialize)]
+pub struct CallReport {
+    pub id: String,
+    pub outgoing: bool,
+    pub result: String,
+    pub reason: Option<String>,
+    /// От вызова (или ответа) до начала разговора.
+    pub setup_ms: Option<u128>,
+    /// Длительность разговора по движку.
+    pub seconds: u64,
+    pub relay: bool,
+    /// Сколько соединений было у звонка (больше одного — восстанавливалось после разрыва).
+    pub connections: u32,
+    pub audio: AudioReport,
 }
 
 #[derive(Default, Debug, Clone, serde::Serialize)]
@@ -62,6 +80,14 @@ pub struct Opts {
     pub approve_qr: Option<PathBuf>,
     pub approve_code: Option<PathBuf>,
     pub stop_file: Option<PathBuf>,
+    /// Позвонить собеседнику и говорить столько секунд (0 — не звонить).
+    pub call_seconds: u64,
+    /// Входящие: ответить, отклонить или только «звонить» (ответит другое своё устройство).
+    pub answer_calls: bool,
+    pub decline_calls: bool,
+    /// Сколько звонков должно завершиться и с каким итогом (`answered`, `declined`, `elsewhere`…).
+    pub expect_calls: u32,
+    pub expect_call_result: String,
     pub timeout: Duration,
 }
 
@@ -231,6 +257,7 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
     }
 
     let deadline = started + o.timeout;
+    let mut calls = CallState::default();
     let mut tracks: HashMap<String, Track> = HashMap::new();
     let mut link_id: Option<String> = None;
     let mut link_accepted = false;
@@ -277,6 +304,7 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
                     rep.approved_device = true;
                 }
                 "link.error" => return Err(format!("привязка: {}", ev["message"])),
+                "call" => calls.on_event(c, o, rep, &ev["call"]).await?,
                 "closed" | "revoked" => log(format!("событие {}: {ev}", ev["e"])),
                 _ => {}
             }
@@ -292,6 +320,7 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
             log(format!("QR-код принят, проверочный код {code}"));
             link_accepted = true;
         }
+        calls.tick(c, o).await;
         if last_check.elapsed() < Duration::from_millis(500) {
             continue;
         }
@@ -362,7 +391,12 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
             }
         }
 
-        let finished = rep.messages_delivered >= o.send_messages
+        let calls_ok =
+            rep.calls.iter().filter(|r| o.expect_call_result.is_empty() || r.result == o.expect_call_result).count()
+                as u32
+                >= o.expect_calls;
+        let finished = calls_ok
+            && rep.messages_delivered >= o.send_messages
             && rep.messages_received >= o.expect_messages
             && rep.own_from_other_device >= o.expect_own
             && file_ok
@@ -374,6 +408,119 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
             if at.elapsed() > Duration::from_secs(3) {
                 rep.ok = true;
                 return Ok(());
+            }
+        }
+    }
+}
+
+/// Звонки в сценарии тестового клиента.
+#[derive(Default)]
+struct CallState {
+    started: bool,
+    last_try: Option<Instant>,
+    /// Когда начали вызов или ответили — для времени установления.
+    t0: Option<Instant>,
+    active_at: Option<Instant>,
+    id: String,
+    hung_up: bool,
+    conns: Vec<String>,
+}
+
+impl CallState {
+    async fn on_event(&mut self, c: &Client, o: &Opts, rep: &mut Report, v: &Value) -> Result<(), String> {
+        let id = v["id"].as_str().unwrap_or_default().to_owned();
+        if let Some(conn) = v["conn"].as_str()
+            && !self.conns.iter().any(|x| x == conn)
+        {
+            self.conns.push(conn.to_owned());
+        }
+        match v["state"].as_str().unwrap_or_default() {
+            "incoming" => {
+                log(format!("входящий звонок {id} от {}", v["peer"]));
+                self.conns.clear();
+                if o.answer_calls {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    self.t0 = Some(Instant::now());
+                    c.req("call.accept", json!({"id": id})).await?;
+                    log("ответил");
+                } else if o.decline_calls {
+                    c.req("call.reject", json!({"id": id})).await?;
+                    log("отклонил");
+                }
+            }
+            "active" => {
+                if self.active_at.is_none() {
+                    self.active_at = Some(Instant::now());
+                    self.id = id;
+                    log(format!("разговор начался, через сервер: {}", v["relay"]));
+                }
+            }
+            "ended" => {
+                let setup_ms = match (self.t0, self.active_at) {
+                    (Some(t0), Some(a)) => Some(a.duration_since(t0).as_millis()),
+                    _ => None,
+                };
+                let mut audio = AudioReport::default();
+                for conn in &self.conns {
+                    if let Some(a) = c.host.audio_report(conn) {
+                        audio.tx_packets += a.tx_packets;
+                        audio.rx_packets += a.rx_packets;
+                        audio.rx_bytes += a.rx_bytes;
+                    }
+                }
+                let r = CallReport {
+                    id,
+                    outgoing: v["outgoing"] == true,
+                    result: v["result"].as_str().unwrap_or_default().to_owned(),
+                    reason: v["reason"].as_str().map(str::to_owned),
+                    setup_ms,
+                    seconds: v["seconds"].as_u64().unwrap_or(0),
+                    relay: v["relay"] == true,
+                    connections: self.conns.len() as u32,
+                    audio,
+                };
+                log(format!(
+                    "звонок завершён: {} ({:?}), {} с, соединений {}, звук: отправлено {} пакетов, получено {} ({} байт)",
+                    r.result,
+                    r.reason,
+                    r.seconds,
+                    r.connections,
+                    r.audio.tx_packets,
+                    r.audio.rx_packets,
+                    r.audio.rx_bytes
+                ));
+                rep.calls.push(r);
+                self.active_at = None;
+                self.t0 = None;
+                self.conns.clear();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Начать вызов (когда собеседник в сети) и положить трубку через заданное время.
+    async fn tick(&mut self, c: &Client, o: &Opts) {
+        if o.call_seconds > 0 && !self.started && self.last_try.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            self.last_try = Some(Instant::now());
+            match c.req("call.start", json!({"chat": o.peer})).await {
+                Ok(v) => {
+                    self.started = true;
+                    self.t0 = Some(Instant::now());
+                    self.conns.clear();
+                    log(format!("звоню {}: {}", o.peer, v["id"]));
+                }
+                Err(e) => log(format!("позвонить пока нельзя: {e}")),
+            }
+        }
+        if o.call_seconds > 0
+            && !self.hung_up
+            && self.active_at.is_some_and(|t| t.elapsed() > Duration::from_secs(o.call_seconds))
+        {
+            self.hung_up = true;
+            log("кладу трубку");
+            if let Err(e) = c.req("call.hangup", json!({"id": self.id})).await {
+                log(format!("call.hangup: {e}"));
             }
         }
     }
