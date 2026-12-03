@@ -169,16 +169,6 @@ def _():
     return "nosniff, DENY, no-referrer (у панели same-origin), CSP панели"
 
 
-@check("Панель без входа недоступна, формы без сеанса не работают")
-def _():
-    for path in ["/admin/", "/admin/users", "/admin/settings", "/admin/connections", "/admin/invites"]:
-        r, body = https("GET", path)
-        assert r.status in (302, 303) and "/admin/login" in (r.getheader("Location") or ""), (path, r.status)
-    r, _ = admin_form("/admin/invites", {"hours": "2"})
-    assert r.status in (302, 303, 401, 403), r.status
-    return "перенаправление на вход"
-
-
 ORIGIN = f"https://{HOST}:{PORT}"
 
 
@@ -197,6 +187,16 @@ def admin_form(path, fields, cookie=None, origin=None):
 
 def admin_login(password):
     return admin_form("/admin/login", {"login": args.admin, "password": password})
+
+
+@check("Панель без входа недоступна, формы без сеанса не работают")
+def _():
+    for path in ["/admin/", "/admin/users", "/admin/settings", "/admin/connections", "/admin/invites"]:
+        r, body = https("GET", path)
+        assert r.status in (302, 303) and "/admin/login" in (r.getheader("Location") or ""), (path, r.status)
+    r, _ = admin_form("/admin/invites", {"hours": "2"})
+    assert r.status in (302, 303, 401, 403), r.status
+    return "перенаправление на вход"
 
 
 @check("Вход в панель как из браузера: cookie Secure, HttpOnly, SameSite=Strict; CSRF-токен и Origin в формах")
