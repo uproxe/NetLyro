@@ -322,7 +322,7 @@ jobs:
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/out/NetLyro-$VER-linux-x64.tar.gz" NetLyro
           ldd $B/lib/libnetlyro_ffi.so
           # Пакет .deb (Debian 13+, Ubuntu 24.04+): программа в /opt/netlyro, ярлык в меню, значок. Зависимости —
-          # пакеты, из которых библиотеки, нужные файлам программы на этой системе.
+          # только прямые (dpkg-shlibdeps по файлам программы); остальное apt подтянет сам, с именами своей системы.
           D="$RUNNER_TEMP/deb"
           mkdir -p "$D/DEBIAN" "$D/opt" "$D/usr/bin" "$D/usr/share/applications" "$D/usr/share/icons/hicolor/512x512/apps"
           cp -r $B "$D/opt/netlyro"
@@ -330,9 +330,10 @@ jobs:
           cp installer/netlyro.desktop "$D/usr/share/applications/io.github.uproxe.netlyro.desktop"
           python3 -c "from PIL import Image; Image.open('assets/icon.png').convert('RGBA').resize((512, 512)).save('$D/usr/share/icons/hicolor/512x512/apps/netlyro.png')" 2>/dev/null ||
             cp assets/icon.png "$D/usr/share/icons/hicolor/512x512/apps/netlyro.png"
-          LIBS=$(find $B -type f \( -name netlyro -o -name '*.so' \) -exec ldd {} \; 2>/dev/null | awk '/=> \//{print $3}' | sort -u)
-          DEPS=$(for l in $LIBS; do case "$l" in "$PWD"/*) ;; *) dpkg -S "$(readlink -f "$l")" 2>/dev/null || dpkg -S "$l" 2>/dev/null;; esac; done \
-            | cut -d: -f1 | sort -u | grep -v '^libc6$' | paste -sd, | sed 's/,/, /g')
+          mkdir -p "$RUNNER_TEMP/shl/debian" && touch "$RUNNER_TEMP/shl/debian/control"
+          DEPS=$(cd "$RUNNER_TEMP/shl" && dpkg-shlibdeps -O --ignore-missing-info -l"$D/opt/netlyro/lib" \
+            $(find "$D/opt/netlyro" -type f \( -name netlyro -o -name '*.so' \)) | sed -n 's/^shlibs:Depends=//p')
+          test -n "$DEPS"
           SIZE=$(du -sk "$D/opt" | cut -f1)
           cat > "$D/DEBIAN/control" <<CONTROL
           Package: netlyro
@@ -342,7 +343,7 @@ jobs:
           Architecture: amd64
           Maintainer: uproxe <uproge@icloud.com>
           Installed-Size: $SIZE
-          Depends: libc6 (>= 2.39), $DEPS
+          Depends: $DEPS
           Recommends: pipewire-pulse | pulseaudio, gnome-keyring | kwalletmanager
           Homepage: https://github.com/uproxe/NetLyro
           Description: NetLyro — приватный мессенджер со звонками
@@ -363,7 +364,9 @@ jobs:
           sudo apt-get remove -y -qq netlyro >/dev/null && ! test -e /opt/netlyro/netlyro
           cp "$DEB" /tmp/netlyro.deb
           docker run --rm -v /tmp/netlyro.deb:/netlyro.deb:ro debian:trixie bash -c \
-            'apt-get update -qq && apt-get install -y -qq /netlyro.deb >/dev/null && dpkg -s netlyro | head -2 && ldd /opt/netlyro/netlyro | grep -c "not found" | grep -qx 0 && echo "в чистом Debian 13 все библиотеки найдены"' 
+            'set -e; apt-get update -qq; apt-get install -y -qq /netlyro.deb >/dev/null; dpkg -s netlyro | head -2
+             if for f in /opt/netlyro/netlyro /opt/netlyro/lib/*.so; do LD_LIBRARY_PATH=/opt/netlyro/lib ldd "$f"; done | grep "not found"; then exit 1; fi
+             echo "в чистом Debian 13 все библиотеки найдены"' 
       - uses: actions/upload-artifact@v6
         with:
           name: netlyro-linux
