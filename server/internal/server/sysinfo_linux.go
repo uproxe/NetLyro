@@ -56,5 +56,5 @@ func diskUsage(dir string) (total, free uint64) {
 	if err := syscall.Statfs(dir, &st); err != nil {
 		return 0, 0
 	}
-	return st.Blocks * uint64(st.Bsize), st.Bavail * uint64(st.Bsize)
+	return st.Blocks * uint64(st.Bsize), st.Bavail * uint64(st.Bsize) // #nosec G115 -- размер блока ФС положителен
 }

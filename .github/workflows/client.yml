@@ -176,6 +176,228 @@ jobs:
           echo "----- alice"; tail -80 $NL/alice.log || true
           echo "----- сервер"; tail -40 $NL/server.log || true
 
+  e2e-desktop:
+    name: Сквозная проверка — ${{ matrix.name }} (сообщения, файл 64 МБ; без звонка — нет звуковых устройств)
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-2025
+            device: windows
+            ffi: netlyro_ffi.dll
+            exe: .exe
+            py: python
+          - name: macOS
+            os: ${{ inputs.macos || 'macos-15' }}
+            device: macos
+            ffi: libnetlyro_ffi.dylib
+            exe: ''
+            py: python3
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: e2e-${{ matrix.device }}
+          cache-on-failure: true
+      - name: Подготовка
+        run: |
+          if [ "${{ matrix.device }}" = windows ]; then
+            echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+            echo "NL=$(cygpath -m "$RUNNER_TEMP")/nle2e" >> "$GITHUB_ENV"
+            # соединения к своему адресу не должен резать брандмауэр машины сборки
+            netsh advfirewall set allprofiles state off >/dev/null
+          else
+            echo "NL=$RUNNER_TEMP/nle2e" >> "$GITHUB_ENV"
+          fi
+      - name: Сервер, движок, тестовый клиент
+        run: |
+          mkdir -p "$NL"
+          (cd server && CGO_ENABLED=0 go build -trimpath -o "$NL/netlyro-server${{ matrix.exe }}" ./cmd/netlyro-server)
+          (cd core && cargo build --release --locked -p netlyro-ffi -p netlyro-peer)
+          cp core/target/release/netlyro-peer${{ matrix.exe }} core/target/release/${{ matrix.ffi }} "$NL/"
+      - name: Сервер и собеседник alice
+        run: |
+          IP=$(${{ matrix.py }} -c "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.connect(('192.0.2.1',9));print(s.getsockname()[0])" | tr -d '\r')
+          echo "IP=$IP" >> "$GITHUB_ENV"
+          export NETLYRO_ADMIN_PASSWORD='очень-длинный-пароль-администратора'
+          "$NL/netlyro-server" setup -data "$NL/srv" -yes -host $IP -listen $IP:8443 -tls self \
+            -registration open -admin admin -turn builtin -turn-public-ip $IP
+          nohup "$NL/netlyro-server" -data "$NL/srv" > "$NL/server.log" 2>&1 &
+          for _ in $(seq 1 100); do
+            curl -sk -o /dev/null "https://$IP:8443/api/v1/info" && break
+            sleep 0.2
+          done
+          FP=$("$NL/netlyro-server" info -data "$NL/srv" | tr -d '\r' | sed -n 's/^Отпечаток сертификата: //p')
+          test -n "$FP"
+          echo "FP=$FP" >> "$GITHUB_ENV"
+          "$NL/netlyro-peer" register --server $IP:8443 --fp "$FP" --data "$NL/alice" --login alice --password 'пароль-испытания' --name alice
+          head -c $((64 * 1024 * 1024)) /dev/urandom > "$NL/file.bin"
+          SHA=$(${{ matrix.py }} -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$NL/file.bin" | tr -d '\r')
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+      - name: Приложение
+        working-directory: client
+        run: |
+          $FLUTTER_CREATE --platforms=${{ matrix.device }} .
+          rm -f test/widget_test.dart
+          ${{ matrix.py }} tool/prepare.py ${{ matrix.device }}
+          flutter pub get
+      - name: Переписка и файл 64 МБ — приложение ↔ тестовый клиент
+        working-directory: client
+        run: |
+          (
+            for _ in $(seq 1 1200); do [ -f "$NL/bob.ready" ] && break; sleep 0.5; done
+            exec "$NL/netlyro-peer" run --server $IP:8443 --fp "$FP" --data "$NL/alice" --password 'пароль-испытания' \
+              --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --send-file "$NL/file.bin" \
+              --download "$NL/alice-dl" --timeout 400 --report "$NL/alice.json" > "$NL/alice.out" 2> "$NL/alice.log"
+          ) &
+          PEER=$!
+          set +e
+          export NETLYRO_LOG="$NL/engine.log"
+          flutter test integration_test/p2p_test.dart -d ${{ matrix.device }} --reporter expanded \
+            --dart-define=NETLYRO_FFI="$NL/${{ matrix.ffi }}" --dart-define=SERVER=$IP:8443 --dart-define=FP="$FP" \
+            --dart-define=READY="$NL/bob.ready" --dart-define=EXPECT_SHA=$SHA --dart-define=RESULT="$NL/app.json" \
+            --dart-define=STEPS="$NL/steps.log" --dart-define=CALL=false > "$NL/flutter.log" 2>&1
+          APP=$?
+          set -e
+          echo "----- ход испытания в приложении"; cat "$NL/steps.log" || true
+          if [ $APP -ne 0 ] || [ ! -f "$NL/app.json" ]; then
+            echo "----- flutter test (конец)"; tail -150 "$NL/flutter.log"
+            echo "----- движок приложения"; tail -60 "$NL/engine.log" || true
+            kill $PEER 2>/dev/null || true
+            exit 1
+          fi
+          wait $PEER
+          echo "----- приложение"; cat "$NL/app.json"
+          echo "----- тестовый клиент"; cat "$NL/alice.json"
+      - name: Итоги
+        if: always()
+        run: |
+          echo "----- alice"; tail -60 "$NL/alice.log" || true
+          echo "----- сервер"; tail -30 "$NL/server.log" || true
+          ${{ matrix.py }} - "$NL/app.json" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY" || true
+          import json, sys
+          a = json.load(open(sys.argv[1]))
+          c = (a.get("connections") or [{}])[0]
+          print(f"### Приложение на {a['platform']} ↔ тестовый клиент\n")
+          print(f"- файл {a['file_mb']:.0f} МБ за {a['file_seconds']:.1f} с ({a['mbit_s']:.0f} Мбит/с), проверен SHA-256")
+          print(f"- сообщений получено {a['received_messages']}, доставлено {a['delivered_messages']}")
+          print(f"- соединение: {json.dumps(c, ensure_ascii=False)}")
+          PY
+
+  e2e-android:
+    name: Сквозная проверка — Android 14 на эмуляторе (сообщения, файл 64 МБ)
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      NL: /tmp/nla
+    steps:
+      - name: Место на диске и KVM
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL \
+            /usr/local/lib/node_modules /usr/share/swift /usr/local/julia* /opt/microsoft /opt/google
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          df -h /
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: e2e-android
+          cache-on-failure: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Сервер и тестовый клиент (машина сборки)
+        run: |
+          mkdir -p $NL
+          (cd server && CGO_ENABLED=0 go build -trimpath -o $NL/netlyro-server ./cmd/netlyro-server)
+          (cd core && cargo build --release --locked -p netlyro-peer)
+          cp core/target/release/netlyro-peer $NL/
+      - name: Приложение и движок для эмулятора (x86_64)
+        run: |
+          (cd client && $FLUTTER_CREATE --platforms=android . && rm -f test/widget_test.dart && python3 tool/prepare.py android)
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
+          (cd core && cargo ndk -t x86_64 --platform 26 -o ../client/android/app/src/main/jniLibs build --profile app --locked -p netlyro-ffi)
+          (cd client && flutter pub get)
+      - name: Сервер и собеседник alice
+        run: |
+          # эмулятор выходит в сеть через машину сборки и видит её адрес — тот же, что и тестовый клиент
+          IP=$(hostname -I | awk '{print $1}')
+          echo "IP=$IP" >> "$GITHUB_ENV"
+          export NETLYRO_ADMIN_PASSWORD='очень-длинный-пароль-администратора'
+          $NL/netlyro-server setup -data $NL/srv -yes -host $IP -listen $IP:8443 -tls self \
+            -registration open -admin admin -turn builtin -turn-public-ip $IP
+          nohup $NL/netlyro-server -data $NL/srv > $NL/server.log 2>&1 &
+          for _ in $(seq 1 50); do curl -sk -o /dev/null "https://$IP:8443/api/v1/info" && break; sleep 0.2; done
+          FP=$($NL/netlyro-server info -data $NL/srv | sed -n 's/^Отпечаток сертификата: //p')
+          echo "FP=$FP" >> "$GITHUB_ENV"
+          $NL/netlyro-peer register --server $IP:8443 --fp "$FP" --data $NL/alice --login alice --password 'пароль-испытания' --name alice
+          head -c $((64 * 1024 * 1024)) /dev/urandom > $NL/file.bin
+          echo "SHA=$(sha256sum < $NL/file.bin | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Эмулятор Android 14 (без сервисов Google) и испытание
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          ram-size: 4096M
+          disk-size: 6000M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          working-directory: client
+          script: bash tool/android-e2e.sh
+      - name: Итоги
+        if: always()
+        run: |
+          echo "----- alice"; tail -60 $NL/alice.log || true
+          echo "----- сервер"; tail -30 $NL/server.log || true
+          python3 - $NL/app.json <<'PY' | tee -a "$GITHUB_STEP_SUMMARY" || true
+          import json, sys
+          a = json.load(open(sys.argv[1]))
+          c = (a.get("connections") or [{}])[0]
+          print(f"### Приложение на Android (эмулятор) ↔ тестовый клиент\n")
+          print(f"- файл {a['file_mb']:.0f} МБ за {a['file_seconds']:.1f} с ({a['mbit_s']:.0f} Мбит/с), проверен SHA-256")
+          print(f"- сообщений получено {a['received_messages']}, доставлено {a['delivered_messages']}")
+          print(f"- соединение: {json.dumps(c, ensure_ascii=False)}")
+          PY
+
   android:
     name: Android (APK)
     # Дорогие сборщики (macOS ×10, Windows ×2 минут) — для main и запуска вручную; в dev — Linux и проверки.

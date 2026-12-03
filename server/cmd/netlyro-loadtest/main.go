@@ -3,6 +3,9 @@
 // Сценарий signal: ожидание → 5 пользователей в сети (у одного два устройства) → сигнализация
 // установки соединений + панель администратора → перезапуск сервера и восстановление соединений.
 // Сценарий turn: аудиозвонки через TURN, ступени скорости и передача 1 ГБ через TURN.
+// Сценарий scale: сервер у предела соединений — сотни пользователей с разных адресов 127.x.y.z,
+// подписки на статус, сигнализация в обычном и пиковом режиме с замером задержки, отказ сверх
+// предела, перезапуск и восстановление всех соединений.
 //
 // Ресурсы снимаются раз в секунду из /proc/<pid> (процессор, память, запись на диск), поэтому
 // инструмент запускается на той же машине, что и измеряемый процесс, и с правами на чтение /proc.
@@ -41,7 +44,7 @@ import (
 
 var (
 	serverURL  = flag.String("server", "https://127.0.0.1:8443", "адрес сервера")
-	scenario   = flag.String("scenario", "signal", "signal или turn")
+	scenario   = flag.String("scenario", "signal", "signal, turn или scale")
 	pidCmd     = flag.String("pid-cmd", "", "команда, печатающая PID измеряемого процесса")
 	label      = flag.String("label", "", "подпись прогона в отчёте")
 	users      = flag.Int("users", 5, "сколько пользователей")
@@ -54,6 +57,9 @@ var (
 	fileMbit   = flag.Int("file-mbit", 40, "скорость передачи файла через TURN, Мбит/с")
 	steps      = flag.String("steps", "10,25,50", "ступени скорости через TURN, Мбит/с")
 	outFile    = flag.String("out", "", "файл для результатов в JSON")
+	maxConns   = flag.Int("max-conns", 500, "scale: предел соединений сервера (проверяется отказ сверх него)")
+	watchN     = flag.Int("watch", 20, "scale: на скольких собеседников подписан каждый")
+	perIP      = flag.Int("per-ip", 4, "scale: пользователей с одного адреса 127.x.y.z")
 )
 
 var httpc = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
@@ -67,6 +73,8 @@ func main() {
 		err = runSignal(rep)
 	case "turn":
 		err = runTURN(rep)
+	case "scale":
+		err = runScale(rep)
 	default:
 		err = fmt.Errorf("неизвестный сценарий %q", *scenario)
 	}
@@ -264,6 +272,7 @@ func (d *device) in(name string) map[string]any {
 
 type user struct {
 	login, pass, pid string
+	src              string // адрес источника (сценарий scale)
 	acct             ed25519.PrivateKey
 	acctPub          string
 	devs             []*device
@@ -294,9 +303,29 @@ func (u *user) list(ver int64, devs ...*device) (string, string) {
 	return base64.StdEncoding.EncodeToString(raw), base64.StdEncoding.EncodeToString(ed25519.Sign(u.acct, raw))
 }
 
-func post(path string, body any) (map[string]any, error) {
+func post(path string, body any) (map[string]any, error) { return postFrom("", path, body) }
+
+// srcClients — клиенты HTTP с адресом источника: сервер ограничивает регистрацию и подключения с одного IP,
+// поэтому сотни «пользователей» сценария scale приходят с разных адресов 127.x.y.z.
+var srcClients sync.Map
+
+func httpFrom(src string) *http.Client {
+	if src == "" {
+		return httpc
+	}
+	if c, ok := srcClients.Load(src); ok {
+		return c.(*http.Client)
+	}
+	nd := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(src)}, Timeout: 10 * time.Second}
+	c := &http.Client{Timeout: 120 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DialContext: nd.DialContext}}
+	srcClients.Store(src, c)
+	return c
+}
+
+func postFrom(src, path string, body any) (map[string]any, error) {
 	b, _ := json.Marshal(body)
-	resp, err := httpc.Post(*serverURL+path, "application/json", bytes.NewReader(b))
+	resp, err := httpFrom(src).Post(*serverURL+path, "application/json", bytes.NewReader(b))
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +341,7 @@ func post(path string, body any) (map[string]any, error) {
 func (u *user) register() error {
 	d := newDevice()
 	l, sig := u.list(1, d)
-	m, err := post("/api/v1/register", map[string]any{"login": u.login, "password": u.pass, "account_key": u.acctPub,
+	m, err := postFrom(u.src, "/api/v1/register", map[string]any{"login": u.login, "password": u.pass, "account_key": u.acctPub,
 		"device": d.in("нагрузка"), "list": l, "sig": sig})
 	if err != nil {
 		return err
@@ -327,6 +356,7 @@ func (u *user) register() error {
 type conn struct {
 	mu        sync.Mutex
 	ws        *websocket.Conn
+	src       string
 	dev       *device
 	watch     []string
 	n         atomic.Int64
@@ -336,6 +366,7 @@ type conn struct {
 	reconnect atomic.Int64
 	online    atomic.Bool
 	signals   atomic.Int64
+	retrying  atomic.Bool
 }
 
 func wsURL() string {
@@ -343,14 +374,26 @@ func wsURL() string {
 	return "wss://" + u.Host + "/api/v1/ws"
 }
 
-func dial() (*websocket.Conn, error) {
+func dial() (*websocket.Conn, error) { return dialFrom("") }
+
+// dialFrom открывает WebSocket; при отказе сервера (предел соединений) ошибка содержит код ответа HTTP.
+func dialFrom(src string) (*websocket.Conn, error) {
 	d := websocket.Dialer{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, HandshakeTimeout: 10 * time.Second}
-	c, _, err := d.Dial(wsURL(), nil)
+	if src != "" {
+		nd := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(src)}, Timeout: 10 * time.Second}
+		d.NetDialContext = nd.DialContext
+	}
+	c, resp, err := d.Dial(wsURL(), nil)
+	if err != nil && resp != nil {
+		return nil, fmt.Errorf("%w (HTTP %d)", err, resp.StatusCode)
+	}
 	return c, err
 }
 
-func openConn(dev *device, watch []string) (*conn, error) {
-	c := &conn{dev: dev, watch: watch, events: make(chan map[string]any, 1024)}
+func openConn(dev *device, watch []string) (*conn, error) { return openConnFrom("", dev, watch) }
+
+func openConnFrom(src string, dev *device, watch []string) (*conn, error) {
+	c := &conn{src: src, dev: dev, watch: watch, events: make(chan map[string]any, 1024)}
 	if err := c.connect(); err != nil {
 		return nil, err
 	}
@@ -358,7 +401,7 @@ func openConn(dev *device, watch []string) (*conn, error) {
 }
 
 func (c *conn) connect() error {
-	ws, err := dial()
+	ws, err := dialFrom(c.src)
 	if err != nil {
 		return err
 	}
@@ -367,6 +410,13 @@ func (c *conn) connect() error {
 	c.mu.Unlock()
 	go c.readLoop(ws)
 	if r := c.req(map[string]any{"t": "auth", "token": c.dev.token, "proto": 1}); r["t"] != "ok" {
+		// сервер ещё запускается или отказал: это соединение больше не нужно, переподключение — заново
+		c.mu.Lock()
+		if c.ws == ws {
+			c.ws = nil
+		}
+		c.mu.Unlock()
+		ws.Close()
 		return fmt.Errorf("вход: %v", r)
 	}
 	if len(c.watch) > 0 {
@@ -380,9 +430,14 @@ func (c *conn) readLoop(ws *websocket.Conn) {
 	for {
 		_, data, err := ws.ReadMessage()
 		if err != nil {
-			c.online.Store(false)
-			if !c.closed.Load() {
-				go c.reconnectLoop()
+			c.mu.Lock()
+			current := c.ws == ws
+			c.mu.Unlock()
+			if current {
+				c.online.Store(false)
+				if !c.closed.Load() && c.retrying.CompareAndSwap(false, true) {
+					go c.reconnectLoop()
+				}
 			}
 			return
 		}
@@ -398,6 +453,7 @@ func (c *conn) readLoop(ws *websocket.Conn) {
 		}
 		if m["t"] == "signal" {
 			c.signals.Add(1)
+			latencies.note(m["data"])
 		}
 		select {
 		case c.events <- m:
@@ -407,6 +463,7 @@ func (c *conn) readLoop(ws *websocket.Conn) {
 }
 
 func (c *conn) reconnectLoop() {
+	defer c.retrying.Store(false)
 	delay := time.Second
 	for !c.closed.Load() {
 		time.Sleep(delay)
@@ -428,7 +485,10 @@ func (c *conn) req(m map[string]any) map[string]any {
 	b, _ := json.Marshal(m)
 	c.mu.Lock()
 	ws := c.ws
-	err := ws.WriteMessage(websocket.TextMessage, b)
+	err := errors.New("нет соединения")
+	if ws != nil {
+		err = ws.WriteMessage(websocket.TextMessage, b)
+	}
 	c.mu.Unlock()
 	if err != nil {
 		c.waiters.Delete(id)
