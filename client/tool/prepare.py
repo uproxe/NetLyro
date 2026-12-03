@@ -47,7 +47,8 @@ def android():
     manifest = app / "src" / "main" / "AndroidManifest.xml"
     patch(manifest, [
         ('<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
-         '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+         '<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n'
+         '    xmlns:tools="http://schemas.android.com/tools">\n'
          '    <uses-permission android:name="android.permission.INTERNET"/>\n'
          '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n'
          '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>\n'
@@ -67,7 +68,12 @@ def android():
          '    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>\n'
          # Уведомления и входящий звонок на весь экран.
          '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n'
-         '    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>'),
+         '    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>\n'
+         # Сканирование QR-кодов камерой. Камера не обязательна: без неё приложение ставится, код вводится.
+         '    <uses-permission android:name="android.permission.CAMERA"/>\n'
+         '    <uses-feature android:name="android.hardware.camera" android:required="false"/>\n'
+         # Плагин камеры добавляет запись на карту памяти (для видео) — приложению она не нужна.
+         '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove"/>'),
         ('android:label="netlyro"', f'android:label="{NAME}"'),
         ('        <meta-data\n            android:name="flutterEmbedding"',
          '        <provider\n'

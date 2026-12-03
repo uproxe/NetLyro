@@ -5,7 +5,7 @@ version: 0.7.1+8
 
 environment:
   sdk: ">=3.10.0 <4.0.0"
-  flutter: ">=3.38.0"
+  flutter: ">=3.41.0"
 
 dependencies:
   flutter:
@@ -21,6 +21,8 @@ dependencies:
   path_provider: ^2.1.0
   url_launcher: ^6.3.0
   qr_flutter: ^4.1.0
+  # сканирование QR-кодов: zxing-cpp, камера на телефоне, картинка на компьютере; без сервисов Google
+  flutter_zxing: ^4.0.0
 
 dev_dependencies:
   flutter_test:

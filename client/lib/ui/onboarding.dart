@@ -9,6 +9,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../core/bridge.dart';
 import '../core/platform.dart';
 import 'common.dart';
+import 'scan.dart';
 
 class OnboardingScreen extends StatelessWidget {
   const OnboardingScreen({super.key, required this.onDone});
@@ -131,10 +132,13 @@ class _ServerFieldsState extends State<ServerFields> {
           decoration: InputDecoration(
             labelText: widget.withInvite ? 'Ссылка-приглашение' : 'Ссылка на сервер',
             hintText: 'netlyro://join?…',
-            suffixIcon: IconButton(
-              tooltip: 'Вставить',
-              icon: const Icon(Icons.content_paste),
-              onPressed: () async {
+            suffixIcon: ScanOrPaste(
+              hint: 'Наведите камеру на QR-код приглашения',
+              onText: (t) {
+                link.text = t;
+                _parse(t);
+              },
+              onPaste: () async {
                 final d = await Clipboard.getData('text/plain');
                 if (d?.text != null) {
                   link.text = d!.text!.trim();

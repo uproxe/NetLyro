@@ -7,6 +7,7 @@ import '../core/bridge.dart';
 import '../core/platform.dart';
 import 'common.dart';
 import 'home.dart';
+import 'scan.dart';
 
 class DevicesPage extends StatefulWidget {
   const DevicesPage({super.key});
@@ -236,8 +237,8 @@ class _AddDeviceScreenState extends State<AddDeviceScreen> with EngineEvents {
                   ? 'Новое устройство: «${req['name']}» (${platformTitle('${req['platform']}')}).'
                   : 'На новом устройстве выберите «У меня уже есть аккаунт», войдите — и оно покажет код.'),
               const SizedBox(height: 12),
-              const Text('Введите код с экрана нового устройства (52 знака, можно без дефисов) '
-                  'или вставьте содержимое его QR-кода.'),
+              Text('Введите код с экрана нового устройства (52 знака, можно без дефисов) или '
+                  '${canScanWithCamera ? 'отсканируйте его QR-код' : 'откройте снимок его QR-кода'}.'),
               const SizedBox(height: 16),
               TextField(
                 controller: code,
@@ -247,9 +248,13 @@ class _AddDeviceScreenState extends State<AddDeviceScreen> with EngineEvents {
                 style: const TextStyle(fontFamily: 'monospace', letterSpacing: 1),
                 decoration: InputDecoration(
                   labelText: 'Код нового устройства',
-                  suffixIcon: IconButton(
-                    icon: const Icon(Icons.content_paste),
-                    onPressed: () async {
+                  suffixIcon: ScanOrPaste(
+                    hint: 'Наведите камеру на QR-код с экрана нового устройства',
+                    onText: (t) {
+                      code.text = t;
+                      _accept();
+                    },
+                    onPaste: () async {
                       final d = await Clipboard.getData('text/plain');
                       if (d?.text != null) code.text = d!.text!.trim();
                     },
