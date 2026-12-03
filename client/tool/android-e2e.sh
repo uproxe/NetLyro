@@ -3,15 +3,15 @@
 # сборки через настоящий сервер. Запускается из android-emulator-runner (каталог client).
 # Нужны: NL (каталог с сервером, тестовым клиентом и файлом), IP, FP, SHA.
 set -euo pipefail
-PKG=io.github.uproxe.netlyro
 adb wait-for-device
 adb shell getprop ro.build.version.release
 adb shell getprop ro.product.cpu.abi
 
-# Тестовый клиент ждёт, пока приложение зарегистрируется (файл в его временной папке).
+# Тестовый клиент ждёт, пока приложение зарегистрируется: о готовности приложение пишет в журнал flutter test.
+: > "$NL/flutter.log"
 (
   for _ in $(seq 1 1200); do
-    adb shell run-as "$PKG" test -f cache/bob.ready 2>/dev/null && break
+    grep -q 'NETLYRO-STEP связь есть, bob готов' "$NL/flutter.log" && break
     sleep 1
   done
   exec "$NL/netlyro-peer" run --server "$IP:8443" --fp "$FP" --data "$NL/alice" --password 'пароль-испытания' \
