@@ -332,7 +332,7 @@ jobs:
             cp assets/icon.png "$D/usr/share/icons/hicolor/512x512/apps/netlyro.png"
           mkdir -p "$RUNNER_TEMP/shl/debian" && touch "$RUNNER_TEMP/shl/debian/control"
           DEPS=$(cd "$RUNNER_TEMP/shl" && dpkg-shlibdeps -O --ignore-missing-info -l"$D/opt/netlyro/lib" \
-            $(find "$D/opt/netlyro" -type f \( -name netlyro -o -name '*.so' \)) | sed -n 's/^shlibs:Depends=//p')
+            $(find "$D/opt/netlyro" -type f \( -name netlyro -o -name '*.so' \) ! -name libdartjni.so) | sed -n 's/^shlibs:Depends=//p')
           test -n "$DEPS"
           SIZE=$(du -sk "$D/opt" | cut -f1)
           cat > "$D/DEBIAN/control" <<CONTROL
@@ -365,7 +365,8 @@ jobs:
           cp "$DEB" /tmp/netlyro.deb
           docker run --rm -v /tmp/netlyro.deb:/netlyro.deb:ro debian:trixie bash -c \
             'set -e; apt-get update -qq; apt-get install -y -qq /netlyro.deb >/dev/null; dpkg -s netlyro | head -2
-             if for f in /opt/netlyro/netlyro /opt/netlyro/lib/*.so; do LD_LIBRARY_PATH=/opt/netlyro/lib ldd "$f"; done | grep "not found"; then exit 1; fi
+             # программа со всеми модулями и движок (его загружает Dart); libdartjni.so нужна только на Android
+             if ldd /opt/netlyro/netlyro /opt/netlyro/lib/libnetlyro_ffi.so | grep "not found"; then exit 1; fi
              echo "в чистом Debian 13 все библиотеки найдены"' 
       - uses: actions/upload-artifact@v6
         with:
