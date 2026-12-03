@@ -151,7 +151,7 @@ impl Core {
         self.save_olm()
     }
 
-    async fn refresh_ice(&mut self) {
+    pub(crate) async fn refresh_ice(&mut self) {
         let Ok(ws) = self.ws() else { return };
         match ws.turn_creds().await {
             Ok(ice) => {

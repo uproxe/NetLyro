@@ -226,6 +226,12 @@ impl RtcHost for NoRtc {
     }
     async fn close_channel(&self, _: &str, _: &str) {}
     async fn close(&self, _: &str) {}
+    async fn create_call(&self, _: &str, _: &[IceServer], _: bool) -> Result<()> {
+        Err(Error::Net("нет WebRTC".into()))
+    }
+    async fn set_muted(&self, _: &str, _: bool) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -279,5 +285,5 @@ fn движок_без_аккаунта() {
         }
         assert!(out.0.lock().unwrap().iter().any(|v| v["t"] == "reply" && v["id"] == 42 && v["ok"].is_object()));
     });
-    h.shutdown();
+    assert!(h.shutdown_wait(std::time::Duration::from_secs(10)), "движок не остановился");
 }

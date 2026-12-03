@@ -1,7 +1,9 @@
 # Выпуск NetLyro из уже собранных файлов — без пересборки. Запускается вручную на main: берёт артефакты
 # зелёных запусков «Приложение» и «Сервер» для текущего коммита main, проверяет, что «Криптоядро» и
 # «Прямые соединения» для этого коммита тоже зелёные (если запускались), и публикует выпуск v<VERSION>
-# с заметками из docs/releases/<VERSION>.md (первая строка «# …» — заголовок выпуска).
+# с заметками из docs/releases/<VERSION>.md (первая строка «# …» — заголовок выпуска). Переносы строк внутри
+# абзацев убираются: на странице выпуска GitHub показывает каждый перенос как новую строку.
+# «Только заметки» — обновить текст уже опубликованного выпуска (файлы не трогаются; можно запускать из dev).
 name: Выпуск
 run-name: Выпуск — ${{ github.ref_name }}
 
@@ -12,6 +14,10 @@ on:
         description: 'Предварительный выпуск (для проверки)'
         type: boolean
         default: true
+      notes_only:
+        description: 'Только обновить заметки уже опубликованного выпуска'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -24,7 +30,7 @@ concurrency:
 jobs:
   release:
     name: Выпуск из проверенных файлов
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.notes_only
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -83,11 +89,28 @@ jobs:
           VER: ${{ steps.runs.outputs.ver }}
           PRE: ${{ inputs.prerelease }}
         run: |
-          NOTES="docs/releases/$VER.md"
-          TITLE="$(head -1 "$NOTES" | sed 's/^# *//')"
-          tail -n +2 "$NOTES" > "$RUNNER_TEMP/notes.md"
+          python3 .github/release-notes.py "docs/releases/$VER.md" "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/title.txt"
+          TITLE="$(cat "$RUNNER_TEMP/title.txt")"
           FLAGS=()
           [ "$PRE" = true ] && FLAGS+=(--prerelease) || FLAGS+=(--latest)
           gh release create "v$VER" out/* -R "$REPO" --target "$SHA" --title "$TITLE" \
             --notes-file "$RUNNER_TEMP/notes.md" "${FLAGS[@]}"
           echo "опубликовано: https://github.com/$REPO/releases/tag/v$VER"
+
+  notes:
+    name: Только заметки
+    if: inputs.notes_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Обновить заметки
+        run: |
+          VER="$(tr -d ' \r\n' < VERSION)"
+          gh api "repos/$REPO/releases/tags/v$VER" >/dev/null || { echo "::error::выпуска v$VER нет"; exit 1; }
+          python3 .github/release-notes.py "docs/releases/$VER.md" "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/title.txt"
+          gh release edit "v$VER" -R "$REPO" --title "$(cat "$RUNNER_TEMP/title.txt")" --notes-file "$RUNNER_TEMP/notes.md"
+          echo "заметки обновлены: https://github.com/$REPO/releases/tag/v$VER"

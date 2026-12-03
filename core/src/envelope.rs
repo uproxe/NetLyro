@@ -36,9 +36,13 @@ pub mod kind {
     pub const RTC_ANSWER: &str = "rtc.answer";
     pub const RTC_ICE: &str = "rtc.ice";
     pub const RTC_CLOSE: &str = "rtc.close";
-    /// Звонок: вызов, ответ, отказ, завершение.
+    /// Звонок: вызов всем устройствам собеседника, «звонит», ответ с offer нового соединения,
+    /// answer вызывающего, кандидаты ICE, отказ («отклонён», «занято»), завершение.
     pub const CALL_INVITE: &str = "call.invite";
+    pub const CALL_RINGING: &str = "call.ringing";
     pub const CALL_ACCEPT: &str = "call.accept";
+    pub const CALL_ANSWER: &str = "call.answer";
+    pub const CALL_ICE: &str = "call.ice";
     pub const CALL_REJECT: &str = "call.reject";
     pub const CALL_END: &str = "call.end";
 }

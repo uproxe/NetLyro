@@ -108,3 +108,65 @@ Future<void> openFolder(String path) async {
     await launchUrl(Uri.directory(dir));
   }
 }
+
+// ---------- Android: фоновая служба, звонки, уведомления, разрешения ----------
+
+/// Обработчик вызовов из Kotlin (кнопки уведомлений: ответить, отклонить, завершить).
+void onAndroidCallAction(void Function(String action, String id) f) {
+  if (!Platform.isAndroid) return;
+  _channel.setMethodCallHandler((call) async {
+    if (call.method == 'callAction') {
+      final a = (call.arguments as Map?) ?? const {};
+      f('${a['action'] ?? ''}', '${a['id'] ?? ''}');
+    }
+    return null;
+  });
+}
+
+Future<T?> _android<T>(String method, [Map<String, dynamic>? args]) async {
+  if (!Platform.isAndroid) return null;
+  try {
+    return await _channel.invokeMethod<T>(method, args);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Фоновая служба: постоянное соединение с сервером, пока приложение свёрнуто.
+Future<void> androidServiceStart() => _android('serviceStart');
+Future<void> androidServiceStop() => _android('serviceStop');
+
+/// Мелодия входящего (`ring`), гудки (`ringback`), тишина (`stop`).
+Future<void> androidSound(String op) => _android('sound', {'op': op});
+
+/// Входящий звонок в виде системного уведомления (на заблокированном экране — на весь экран).
+Future<void> androidCallIncoming(String id, String name) => _android('callIncoming', {'id': id, 'name': name});
+
+/// Идёт разговор: служба получает тип «звонок» и «микрофон», в шторке — «Идёт звонок».
+Future<void> androidCallOngoing(String id, String name) => _android('callOngoing', {'id': id, 'name': name});
+
+/// Звонок завершён: убрать уведомления звонка; `missed` — показать «пропущенный».
+Future<void> androidCallEnded(String id, String name, {bool missed = false}) =>
+    _android('callEnded', {'id': id, 'name': name, 'missed': missed});
+
+/// Новое сообщение, пока приложение не на экране (без текста — только от кого).
+Future<void> androidMessageNotify(String chat, String name) => _android('messageNotify', {'chat': chat, 'name': name});
+
+/// Экран звонка поверх блокировки и датчик приближения (гасит экран у уха).
+Future<void> androidCallScreen(bool on, {bool proximity = false}) =>
+    _android('callScreen', {'on': on, 'proximity': proximity});
+
+/// Разрешение на микрофон (запрашивается при первом звонке).
+Future<bool> ensureMicPermission() async {
+  if (!Platform.isAndroid) return true;
+  return await _android<bool>('requestPermission', {'name': 'mic'}) ?? false;
+}
+
+/// Состояние разрешений для раздела настроек: notifications, full_screen, battery (true — всё хорошо).
+Future<Map<String, bool>> androidPermissions() async {
+  final m = await _android<Map>('permissions');
+  return {for (final e in (m ?? const {}).entries) '${e.key}': e.value == true};
+}
+
+/// Запросить разрешение или открыть нужный экран настроек: notifications, full_screen, battery.
+Future<void> androidFix(String what) => _android('fix', {'what': what});

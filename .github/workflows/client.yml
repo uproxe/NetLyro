@@ -69,7 +69,11 @@ jobs:
           # соединения запускает модуль звука.
           pulseaudio --start --exit-idle-time=-1 --daemonize=yes
           pactl load-module module-null-sink sink_name=null
-          pactl info | head -5
+          pactl set-default-sink null
+          # «Микрофон» для звонка — синусоида 440 Гц: собеседник должен получить настоящий звук, а не тишину.
+          pactl load-module module-sine-source source_name=sine frequency=440
+          pactl set-default-source sine
+          pactl info | head -8
           # Дамп памяти при падении приложения — чтобы увидеть, где оно упало.
           sudo sysctl -w kernel.core_pattern=/tmp/core.%e.%p
       - uses: actions/setup-go@v6
@@ -117,13 +121,14 @@ jobs:
           rm -f test/widget_test.dart
           python3 tool/prepare.py linux
           flutter pub get
-      - name: Переписка и файл 64 МБ
+      - name: Переписка, файл 64 МБ и звонок
         working-directory: client
         run: |
           (
             for _ in $(seq 1 600); do [ -f $NL/bob.ready ] && break; sleep 0.5; done
             exec $NL/netlyro-peer run --server $IP:8443 --fp "$FP" --data $NL/alice --password 'пароль-испытания' \
               --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --send-file $NL/file.bin \
+              --answer-calls --expect-calls 1 --expect-call-result answered \
               --download $NL/alice-dl --timeout 300 --report $NL/alice.json > $NL/alice.out 2> $NL/alice.log
           ) &
           PEER=$!
@@ -153,6 +158,18 @@ jobs:
           wait $PEER
           echo "----- приложение"; cat $NL/app.json
           echo "----- тестовый клиент"; cat $NL/alice.json
+          # Звонок: тестовый клиент получил от приложения настоящий звук (синусоида — не тишина): кадры Opus
+          # с речью или тоном — десятки байт, с тишиной — единицы.
+          python3 - $NL/alice.json $NL/app.json <<'PY'
+          import json, sys
+          peer, app = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+          c = peer["calls"][-1]
+          a = c["audio"]
+          avg = a["rx_bytes"] / max(a["rx_packets"], 1)
+          print(f"звонок: {c['result']}, {c['seconds']} с; тестовый клиент получил {a['rx_packets']} пакетов, "
+                f"в среднем {avg:.0f} байт; приложение получило {app['call']['rx_packets']} пакетов")
+          assert c["result"] == "answered" and a["rx_packets"] > 50 and avg > 20, "нет звука от приложения"
+          PY
       - name: Журналы
         if: always()
         run: |
@@ -212,9 +229,16 @@ jobs:
         run: |
           flutter pub get
           dart run flutter_launcher_icons -f tool/icons-android.yaml
-          # Повтор при сбое скачивания зависимостей Gradle.
-          flutter build apk --release --split-per-abi || { sleep 60; flutter build apk --release --split-per-abi; }
-          flutter build apk --release
+          # Maven Central иногда отвечает машинам сборки GitHub «429 Too Many Requests» — до 4 попыток с паузой.
+          retry() {
+            for n in 1 2 3 4; do
+              "$@" && return 0
+              [ $n = 4 ] && return 1
+              echo "::warning::попытка $n не удалась, повтор через $((n * 60)) с"; sleep $((n * 60))
+            done
+          }
+          retry flutter build apk --release --split-per-abi
+          retry flutter build apk --release
       - name: Подпись
         working-directory: client
         env:
@@ -341,6 +365,17 @@ jobs:
           flutter build windows --release
           R=build/windows/x64/runner/Release
           cp ../core/target/app/netlyro_ffi.dll $R/
+          # Библиотеки Visual C++ — рядом с программой: на чистой Windows Server их нет, и без них
+          # приложение не запускается (Microsoft разрешает так их распространять).
+          VS=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath)
+          CRT=$(ls -d "$VS"/VC/Redist/MSVC/*/x64/Microsoft.VC14*.CRT | sort | tail -1)
+          cp "$CRT"/msvcp140.dll "$CRT"/vcruntime140.dll "$CRT"/vcruntime140_1.dll $R/
+          DUMPBIN=$(ls "$VS"/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe | sort | tail -1)
+          echo "Какие библиотеки нужны файлам приложения:"
+          for f in $R/*.exe $R/*.dll; do
+            echo "== $(basename "$f"): $(MSYS_NO_PATHCONV=1 "$DUMPBIN" /nologo /dependents "$(cygpath -w "$f")" \
+              | grep -i '^ *[a-z0-9_.-]*\.dll *$' | tr -d ' \r' | sort -u | tr '\n' ' ')"
+          done
           VER=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
           mkdir -p "$RUNNER_TEMP/out"
           cp -r $R "$RUNNER_TEMP/NetLyro"

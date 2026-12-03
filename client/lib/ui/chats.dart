@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/bridge.dart';
+import '../core/calls.dart';
 import 'chat.dart';
 import 'common.dart';
 import 'contacts.dart';
@@ -51,6 +52,10 @@ class _ChatsPageState extends State<ChatsPage> with EngineEvents {
     if (m == null) return 'Нет сообщений';
     final mine = m['outgoing'] == true ? 'Вы: ' : '';
     if (m['kind'] == 'file') return '$mine📎 ${m['file']?['name'] ?? 'файл'}';
+    if (m['kind'] == 'call') {
+      final c = (m['call'] as Map?) ?? const {};
+      return '📞 ${callResultText('${c['result']}', m['outgoing'] == true)}';
+    }
     return '$mine${'${m['text'] ?? ''}'.replaceAll('\n', ' ')}';
   }
 

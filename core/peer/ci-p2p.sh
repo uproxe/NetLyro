@@ -19,7 +19,10 @@
 #      (kill -9) и после перезапуска продолжает с места обрыва;
 #   4. симметричный NAT, у получателя на 12 секунд пропадает сеть посередине файла 300 МБ;
 #   5. второе устройство alice: привязка по QR-коду и проверочному коду, контакты из состояния
-#      аккаунта, история переписки от первого устройства напрямую, затем переписка с двух устройств.
+#      аккаунта, история переписки от первого устройства напрямую, затем переписка с двух устройств;
+#   6. звонки: звонит на обоих устройствах alice, отвечает одно, второе перестаёт звонить; звук в обе
+#      стороны; через TURN за симметричным NAT; у одного из собеседников на 5 секунд пропадает сеть
+#      посреди разговора — звонок продолжается; отказ.
 #
 # Клиент — netlyro-peer на движке ядра (тот же код, что в приложениях, WebRTC — webrtc-rs).
 set -euo pipefail
@@ -338,6 +341,77 @@ print(f"соединений: {len(r['connections'])}, продолжено с �
 PY
 }
 
+wait_all() { # имя:отчёт:pid …
+  local rc=0 x
+  for x in "$@"; do wait "${x##*:}" || rc=1; done
+  if [ $rc -ne 0 ]; then
+    for x in "$@"; do local r=${x#*:}; show "${x%%:*}" "${r%:*}"; done
+    fail "сценарий не прошёл"
+  fi
+}
+
+call_check() { # отчёт, итог, мин. секунд разговора, мин. пакетов звука получено, [relay|direct], [причина]
+  python3 - "$@" <<'PY'
+import json, sys
+f, result, secs, pk = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+path = sys.argv[5] if len(sys.argv) > 5 else ""
+reason = sys.argv[6] if len(sys.argv) > 6 else ""
+r = json.load(open(f))
+c = r["calls"][-1]
+ok = c["result"] == result and c["seconds"] >= secs and c["audio"]["rx_packets"] >= pk
+if path == "relay": ok = ok and c["relay"]
+if path == "direct": ok = ok and not c["relay"]
+if reason: ok = ok and c["reason"] == reason
+print(f"{f.split('/')[-1]}: {c['result']} ({c['reason']}), {c['seconds']} с, установлен за {c['setup_ms']} мс, "
+      f"через сервер: {c['relay']}, соединений {c['connections']}, звук: отправлено {c['audio']['tx_packets']}, "
+      f"получено {c['audio']['rx_packets']} пакетов")
+sys.exit(0 if ok else 1)
+PY
+}
+
+scenario_calls() {
+  nat_mode symmetric
+  log "Сценарий 6а: bob звонит alice — звонят оба её устройства, отвечает первое, второе перестаёт звонить"
+  run_peer pubA alice bob "$RESULTS/6a-alice.json" --answer-calls --expect-calls 1 --expect-call-result answered & local a=$!
+  run_peer pubA alice2 bob "$RESULTS/6a-alice2.json" --expect-calls 1 --expect-call-result elsewhere & local a2=$!
+  sleep 4
+  run_peer pubB bob alice "$RESULTS/6a-bob.json" --call 8 & local b=$!
+  wait_all "bob:$RESULTS/6a-bob.json:$b" "alice:$RESULTS/6a-alice.json:$a" "alice2:$RESULTS/6a-alice2.json:$a2"
+  call_check "$RESULTS/6a-bob.json" answered 7 300 direct hangup || fail "6а: у вызывающего не тот итог или нет звука"
+  call_check "$RESULTS/6a-alice.json" answered 7 300 direct || fail "6а: у ответившего не тот итог или нет звука"
+  python3 -c "import json,sys; c=json.load(open(sys.argv[1]))['calls'][-1]; print('второе устройство:', c['result']); sys.exit(0 if c['result']=='elsewhere' else 1)" \
+    "$RESULTS/6a-alice2.json" || fail "6а: второе устройство не узнало, что ответили на другом"
+
+  log "Сценарий 6б: звонок через TURN (оба за симметричным NAT)"
+  run_peer lanB hank gina "$RESULTS/6b-hank.json" --answer-calls --expect-calls 1 --expect-call-result answered & b=$!
+  sleep 2
+  run_peer lanA gina hank "$RESULTS/6b-gina.json" --call 8 & a=$!
+  wait_all "gina:$RESULTS/6b-gina.json:$a" "hank:$RESULTS/6b-hank.json:$b"
+  call_check "$RESULTS/6b-gina.json" answered 7 300 relay hangup || fail "6б: звонок через TURN не прошёл"
+  call_check "$RESULTS/6b-hank.json" answered 7 300 relay || fail "6б: у ответившего нет звука через TURN"
+
+  log "Сценарий 6в: у собеседника на 5 секунд пропадает сеть посреди разговора"
+  run_peer lanB frank erin "$RESULTS/6c-frank.json" --answer-calls --expect-calls 1 & b=$!
+  sleep 2
+  run_peer lanA erin frank "$RESULTS/6c-erin.json" --call 30 & a=$!
+  sleep 14
+  ip -n natB link set wan0 down
+  log "сеть frank выключена"
+  sleep 5
+  ip -n natB link set wan0 up
+  log "сеть frank включена"
+  wait_all "erin:$RESULTS/6c-erin.json:$a" "frank:$RESULTS/6c-frank.json:$b"
+  call_check "$RESULTS/6c-erin.json" answered 28 600 "" hangup || fail "6в: звонок не пережил пропадание сети"
+
+  log "Сценарий 6г: отказ"
+  nat_mode cone
+  run_peer lanB dave carol "$RESULTS/6d-dave.json" --decline-calls --expect-calls 1 --expect-call-result declined & b=$!
+  sleep 2
+  run_peer lanA carol dave "$RESULTS/6d-carol.json" --call 5 --expect-call-result declined & a=$!
+  wait_all "carol:$RESULTS/6d-carol.json:$a" "dave:$RESULTS/6d-dave.json:$b"
+  call_check "$RESULTS/6d-carol.json" declined 0 0 || fail "6г: вызывающий не узнал об отказе"
+}
+
 summary() {
   python3 - "$RESULTS" <<'PY' | tee "$RESULTS/summary.md"
 import json, os, sys
@@ -372,6 +446,18 @@ if l:
     print(f"\nСценарий 5 — второе устройство: привязка за {l['link_seconds']:.1f} с, контакты из состояния аккаунта: "
           f"{'да' if l['contacts_synced'] else 'нет'}, история от первого устройства: {l['history']} сообщений "
           f"за {l['history_seconds']:.1f} с.")
+calls = [("6а. Звонок напрямую, у собеседника два устройства", "6a-bob.json"), ("6б. Звонок через TURN", "6b-gina.json"),
+         ("6в. Звонок, у собеседника на 5 с пропала сеть", "6c-erin.json"), ("6г. Отказ", "6d-carol.json")]
+if any(load(f) for _, f in calls):
+    print("\n| Звонок | Итог | Разговор | Установлен за | Через TURN | Соединений | Пакетов звука получено |")
+    print("|---|---|---|---|---|---|---|")
+    for name, f in calls:
+        r = load(f)
+        if not r or not r.get("calls"):
+            continue
+        c = r["calls"][-1]
+        print(f"| {name} | {c['result']} | {c['seconds']} с | {c['setup_ms'] or '—'} мс | {'да' if c['relay'] else 'нет'} | "
+              f"{c['connections']} | {c['audio']['rx_packets']} |")
 s = load("3-server.json")
 if s:
     print(f"\nСервер во время сценария 3 (TURN, 35 % ядра, 512 МБ): процессор в среднем {s['cpu_avg']} %, "
@@ -392,6 +478,7 @@ case "${1:-all}" in
     scenario_cone
     scenario_symmetric_kill
     scenario_flap
+    scenario_calls
     summary
     ;;
   summary) summary ;;

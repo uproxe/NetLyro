@@ -255,6 +255,17 @@ impl RtcHost for DartHost {
         self.close_lanes(conn, None);
         let _ = self.call("close", json!({"conn": conn}), T_SHORT).await;
     }
+
+    async fn create_call(&self, conn: &str, ice: &[IceServer], relay_only: bool) -> Result<()> {
+        // Включение микрофона и звука на некоторых системах занимает несколько секунд.
+        self.call("create_call", json!({"conn": conn, "ice": ice, "relay_only": relay_only}), Duration::from_secs(30))
+            .await
+            .map(|_| ())
+    }
+
+    async fn set_muted(&self, conn: &str, muted: bool) -> Result<()> {
+        self.call("set_muted", json!({"conn": conn, "muted": muted}), T_SHORT).await.map(|_| ())
+    }
 }
 
 struct Bridge {
@@ -304,7 +315,8 @@ fn result_frame(r: Result<Value>, out_len: *mut usize) -> *mut u8 {
 fn start(cfg: &[u8], cb: Callback) -> Result<Value> {
     let mut g = BRIDGE.lock().unwrap();
     if let Some(b) = g.take() {
-        b.h.shutdown();
+        // Новый движок откроет ту же базу — прежний должен сначала её закрыть.
+        b.h.shutdown_wait(Duration::from_secs(5));
     }
     let v: Value = serde_json::from_slice(cfg)?;
     let cfg = config_from(&v)?;
@@ -414,7 +426,7 @@ pub unsafe extern "C" fn nl_free(ptr: *mut u8, len: usize) {
 #[unsafe(no_mangle)]
 pub extern "C" fn nl_stop() {
     if let Some(b) = BRIDGE.lock().unwrap().take() {
-        b.h.shutdown();
+        b.h.shutdown_wait(Duration::from_secs(3));
     }
 }
 

@@ -126,12 +126,21 @@ func ConfigExists(dataDir string) bool {
 }
 
 // LoadConfig читает config.json.
+// NoConfigError — сервер ещё не настроен (errors.Is(err, os.ErrNotExist) — да).
+type NoConfigError struct{ Path string }
+
+func (e *NoConfigError) Error() string {
+	return fmt.Sprintf("нет файла настроек %s: сначала выполните «netlyro-server setup»", e.Path)
+}
+
+func (e *NoConfigError) Unwrap() error { return os.ErrNotExist }
+
 func LoadConfig(dataDir string) (Config, error) {
 	cfg := DefaultConfig(dataDir)
 	b, err := os.ReadFile(configPath(dataDir))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return cfg, fmt.Errorf("нет файла настроек %s: сначала выполните «netlyro-server setup»", configPath(dataDir))
+			return cfg, &NoConfigError{Path: configPath(dataDir)}
 		}
 		return cfg, err
 	}

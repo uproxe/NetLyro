@@ -11,6 +11,7 @@
 //!     [--send-messages N [--tag МЕТКА]] [--expect-messages N [--expect-tag МЕТКА]]
 //!     [--expect-own N --own-tag МЕТКА] [--send-file ПУТЬ] [--expect-file]
 //!     [--approve-qr ФАЙЛ --approve-code ФАЙЛ] [--stop-file ФАЙЛ]
+//!     [--call СЕКУНДЫ] [--answer-calls | --decline-calls] [--expect-calls N [--expect-call-result ИТОГ]]
 //!     [--bind IP] [--relay-only] [--timeout СЕКУНДЫ] [--report ФАЙЛ.json]
 //! netlyro-peer link --server HOST:PORT [--fp ОТПЕЧАТОК] --data КАТАЛОГ --login ЛОГИН --password ПАРОЛЬ
 //!     --qr-file ФАЙЛ --code-file ФАЙЛ --peer ЛОГИН [--expect-history N] [--report ФАЙЛ.json]
@@ -141,6 +142,11 @@ async fn real_main() -> Result<i32, String> {
                 approve_qr: a.path("approve-qr"),
                 approve_code: a.path("approve-code"),
                 stop_file: a.path("stop-file"),
+                call_seconds: a.num("call", 0)?,
+                answer_calls: a.get("answer-calls").is_some(),
+                decline_calls: a.get("decline-calls").is_some(),
+                expect_calls: a.num("expect-calls", if a.get("call").is_some() { 1 } else { 0 })? as u32,
+                expect_call_result: a.get("expect-call-result").unwrap_or_default().to_owned(),
                 timeout,
             };
             let report = app::run(client, &dir, o).await;
