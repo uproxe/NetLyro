@@ -90,10 +90,10 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows Server — тесты и служба
-    needs: test
+    name: Windows Server — тесты, установщик и служба
+    needs: [test, build]
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 30
     defaults:
       run:
@@ -108,30 +108,126 @@ jobs:
           cache: false
       - name: Тесты на Windows
         run: go test -count=1 -timeout 15m ./...
-      - name: Сборка
-        run: go build -trimpath -o netlyro-server.exe ./cmd/netlyro-server
-      - name: Мастер настройки, служба Windows, запрос к серверу
+      # Устанавливается тот самый файл, что попадёт в выпуск (собран на Linux без cgo).
+      - uses: actions/download-artifact@v5
+        with:
+          name: netlyro-server-windows-amd64
+          path: dist
+      - name: Установщик — установка, служба, брандмауэр, запрос к серверу
         env:
           NETLYRO_ADMIN_PASSWORD: очень-длинный-пароль-администратора
+          NETLYRO_SETUP: -yes -host 127.0.0.1 -listen 127.0.0.1:8443 -tls self -registration invite -admin admin -turn builtin -turn-public-ip 127.0.0.1
         run: |
-          .\netlyro-server.exe setup -yes -host 127.0.0.1 -listen 127.0.0.1:8443 -tls self -registration invite -admin admin -turn builtin -turn-public-ip 127.0.0.1
-          if ($LASTEXITCODE -ne 0) { throw "мастер настройки завершился с ошибкой" }
-          $exe = (Resolve-Path .\netlyro-server.exe).Path
-          New-Service -Name NetLyro -BinaryPathName "`"$exe`"" -StartupType Automatic -DisplayName "NetLyro" | Out-Null
-          Start-Service NetLyro
-          Start-Sleep -Seconds 5
+          $bin = (Get-ChildItem ..\dist\netlyro-server-*-windows-amd64.exe).FullName
+          powershell -ExecutionPolicy Bypass -File install\install.ps1 -Binary $bin
+          if ($LASTEXITCODE -ne 0) { throw "установщик завершился с ошибкой" }
           $svc = Get-Service NetLyro
-          "Служба: $($svc.Status)"
-          if ($svc.Status -ne 'Running') { throw "служба не запустилась" }
+          "Служба: $($svc.Status), запуск: $($svc.StartType)"
+          if ($svc.Status -ne 'Running' -or $svc.StartType -ne 'Automatic') { throw "служба не работает или без автозапуска" }
+          $rules = Get-NetFirewallRule -DisplayName "NetLyro *"
+          $rules | ForEach-Object { "Брандмауэр: $($_.DisplayName)" }
+          if ($rules.Count -lt 4) { throw "правила брандмауэра не созданы" }
+          $acl = (Get-Acl C:\ProgramData\NetLyro).Access | ForEach-Object { "$($_.IdentityReference)" }
+          "Доступ к данным: $($acl -join ', ')"
+          if ($acl | Where-Object { $_ -match 'Users|Пользователи|Everyone|Все' }) { throw "данные доступны обычным пользователям" }
           $r = Invoke-RestMethod -Uri https://127.0.0.1:8443/api/v1/info -SkipCertificateCheck
-          $r | ConvertTo-Json
           if ($r.registration -ne 'invite' -or $r.proto -ne 1) { throw "неверный ответ сервера" }
-          .\netlyro-server.exe invite
-          .\netlyro-server.exe info
-          Stop-Service NetLyro
-          Start-Sleep -Seconds 2
-          "После остановки: $((Get-Service NetLyro).Status)"
-          if ((Get-Service NetLyro).Status -ne 'Stopped') { throw "служба не остановилась" }
+          & "C:\Program Files\NetLyro\netlyro-server.exe" invite
+          if ($LASTEXITCODE -ne 0) { throw "приглашение не создано" }
+      - name: Установщик — обновление (данные сохраняются) и удаление
+        run: |
+          $fp1 = & "C:\Program Files\NetLyro\netlyro-server.exe" info | Select-String "Отпечаток"
+          $bin = (Get-ChildItem ..\dist\netlyro-server-*-windows-amd64.exe).FullName
+          powershell -ExecutionPolicy Bypass -File install\install.ps1 -Binary $bin
+          if ($LASTEXITCODE -ne 0) { throw "обновление завершилось с ошибкой" }
+          $fp2 = & "C:\Program Files\NetLyro\netlyro-server.exe" info | Select-String "Отпечаток"
+          "До: $fp1`nПосле: $fp2"
+          if ("$fp1" -ne "$fp2" -or -not "$fp1") { throw "после обновления изменились настройки" }
+          if ((Get-Service NetLyro).Status -ne 'Running') { throw "служба не запустилась после обновления" }
+          powershell -ExecutionPolicy Bypass -File install\install.ps1 -Uninstall -Purge
+          if (Get-Service NetLyro -ErrorAction SilentlyContinue) { throw "служба не удалена" }
+          if (Get-NetFirewallRule -DisplayName "NetLyro *" -ErrorAction SilentlyContinue) { throw "правила не удалены" }
+          if (Test-Path C:\ProgramData\NetLyro) { throw "данные не удалены" }
+          "установка, обновление и удаление — без ошибок"
+
+  install-linux:
+    name: Установщик — Ubuntu (systemd, ufw, порт 443 без root)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: netlyro-server-linux-amd64
+          path: dist
+      - name: Установка
+        env:
+          NETLYRO_ADMIN_PASSWORD: очень-длинный-пароль-администратора
+          NETLYRO_SETUP: -yes -host 127.0.0.1 -listen :443 -tls self -registration invite -admin admin -turn builtin -turn-public-ip 127.0.0.1
+        run: |
+          command -v ufw >/dev/null || sudo apt-get install -y -qq ufw
+          sudo ufw --force enable
+          sudo -E server/install/install.sh --binary dist/netlyro-server-*-linux-amd64
+      - name: Проверка установки
+        run: |
+          systemctl is-active netlyro
+          systemctl is-enabled netlyro
+          U=$(ps -o user= -C netlyro-server | head -1); echo "служба работает от: $U"; [ "$U" = netlyro ]
+          sudo stat -c '%U %a %n' /var/lib/netlyro; [ "$(sudo stat -c '%U %a' /var/lib/netlyro)" = "netlyro 700" ]
+          curl -sk https://127.0.0.1/api/v1/info | tee /tmp/info.json; echo
+          grep -q '"registration":"invite"' /tmp/info.json
+          sudo ufw status | tee /tmp/ufw.txt; grep -q '443/tcp' /tmp/ufw.txt && grep -q '3478/udp' /tmp/ufw.txt && grep -q '49160:49199/udp' /tmp/ufw.txt
+          sudo -u netlyro netlyro-server invite | tee /tmp/invite.txt; grep -q 'netlyro://' /tmp/invite.txt
+          systemd-analyze security netlyro.service --no-pager | tail -1
+      - name: Обновление и удаление
+        run: |
+          FP1=$(sudo -u netlyro netlyro-server info | grep Отпечаток)
+          sudo server/install/install.sh --binary dist/netlyro-server-*-linux-amd64
+          FP2=$(sudo -u netlyro netlyro-server info | grep Отпечаток)
+          echo "до: $FP1"; echo "после: $FP2"; [ -n "$FP1" ] && [ "$FP1" = "$FP2" ]
+          systemctl is-active netlyro
+          sudo server/install/install.sh --uninstall --purge
+          ! systemctl is-active netlyro 2>/dev/null
+          [ ! -e /var/lib/netlyro ] && ! id netlyro 2>/dev/null
+          echo "установка, обновление и удаление — без ошибок"
+
+  install-debian:
+    name: Установщик — чистый Debian 13 (systemd в контейнере)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: netlyro-server-linux-amd64
+          path: dist
+      - name: Debian 13 с systemd
+        run: |
+          printf '%s\n' 'FROM debian:trixie' \
+            'RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd systemd-sysv curl ca-certificates procps >/dev/null && rm -rf /var/lib/apt/lists/*' \
+            'STOPSIGNAL SIGRTMIN+3' 'CMD ["/sbin/init"]' > /tmp/Dockerfile
+          docker build -q -t deb-systemd -f /tmp/Dockerfile /tmp
+          docker run -d --name deb --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            -v "$PWD:/src:ro" deb-systemd
+          for _ in $(seq 1 30); do docker exec deb systemctl is-system-running 2>/dev/null | grep -Eq 'running|degraded' && break; sleep 1; done
+          docker exec deb cat /etc/debian_version
+      - name: Установка в чистый Debian
+        run: |
+          docker exec -e NETLYRO_ADMIN_PASSWORD='очень-длинный-пароль-администратора' \
+            -e NETLYRO_SETUP='-yes -host 127.0.0.1 -listen :443 -tls self -registration open -admin admin -turn builtin -turn-public-ip 127.0.0.1' \
+            deb bash -c 'cp /src/dist/netlyro-server-*-linux-amd64 /tmp/ && /src/server/install/install.sh --binary /tmp/netlyro-server-*-linux-amd64'
+          docker exec deb systemctl is-active netlyro
+          docker exec deb curl -sk https://127.0.0.1/api/v1/info; echo
+          docker exec deb bash -c 'U=$(ps -o user= -C netlyro-server | head -1); echo "служба от: $U"; [ "$U" = netlyro ]'
+          docker exec deb sysctl net.core.rmem_max
 
   load:
     name: Замеры ресурсов (512 МБ, 35% ядра)

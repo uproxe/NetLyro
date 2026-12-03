@@ -1,0 +1,5 @@
+# Сценарии PowerShell — с BOM и CRLF как есть (Windows PowerShell 5.1 без BOM читает русский текст неверно).
+*.ps1 -text
+# Сценарии оболочки — всегда с LF, даже при выгрузке на Windows.
+*.sh text eol=lf
+*.iss -text

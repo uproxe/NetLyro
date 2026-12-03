@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NetLyro
+GenericName=Мессенджер
+Comment=Приватный мессенджер со звонками
+Exec=/opt/netlyro/netlyro
+Icon=netlyro
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=мессенджер;чат;звонки;messenger;chat;
+StartupWMClass=netlyro

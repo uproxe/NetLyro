@@ -388,14 +388,22 @@ flowchart TB
 
 ## 8. Установка сервера
 
-- **Linux (Debian):** `install.sh` — пользователь `netlyro` без входа в систему, каталоги `/etc/netlyro` и
-  `/var/lib/netlyro`, служба systemd с ограничениями (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`,
-  право слушать порты ниже 1024 без root), при выборе — Coturn с готовой конфигурацией, правила `ufw` если он есть,
-  `net.core.rmem_max` и `wmem_max` = 4 МБ (очереди UDP-сокетов TURN, см. [замеры](RESOURCES.md)).
-  Обновление заменяет только файл программы; настройки и база не трогаются.
-- **Windows Server:** `install.ps1` — `C:\Program Files\NetLyro`, данные в `C:\ProgramData\NetLyro` с правами только
-  для службы и администраторов, служба Windows с автозапуском, правила брандмауэра. Встроенный TURN.
-- **Docker** — дополнительный вариант, не обязательный.
+- **Linux (Debian):** [`install.sh`](../server/install/install.sh) — пользователь `netlyro` без входа в систему,
+  программа `/usr/local/bin/netlyro-server`, данные и настройки `/var/lib/netlyro` (права только у `netlyro`),
+  служба systemd с ограничениями (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, `PrivateDevices`,
+  `MemoryDenyWriteExecute`, право слушать порты ниже 1024 без root), при выборе — Coturn с готовой конфигурацией,
+  правила `ufw` если он включён, `net.core.rmem_max` и `wmem_max` = 4 МБ (очереди UDP-сокетов TURN, см.
+  [замеры](RESOURCES.md)). Скачанная программа сверяется с `SHA256SUMS` выпуска. Обновление заменяет только файл
+  программы; настройки и база не трогаются.
+- **Windows Server:** [`install.ps1`](../server/install/install.ps1) — `C:\Program Files\NetLyro`, данные в
+  `C:\ProgramData\NetLyro` с правами только для системы и администраторов, служба Windows с автозапуском и
+  перезапуском при сбое, правила брандмауэра для портов из настроек. Встроенный TURN.
+- **Проверка в CI:** установка, обновление с сохранением данных и удаление — на Ubuntu 24.04 (служба от
+  `netlyro` на порту 443, правила `ufw`), на чистом Debian 13 (systemd в контейнере) и на Windows Server 2025
+  (служба, брандмауэр, права на данные).
+- **Docker** — дополнительный вариант, не обязательный (пока не делается).
+- **Приложения:** Windows — установщик Inno Setup для текущего пользователя (без прав администратора) и zip;
+  Linux — пакет `.deb` (Debian 13+, Ubuntu 24.04+) и tar.gz; macOS — dmg; Android — APK.
 - **Мастер первоначальной настройки** — в консоли сервера (`netlyro-server setup`), запускается установщиком:
   1) домен или IP; 2) HTTPS: Let's Encrypt для домена, свой сертификат или самоподписанный для IP (тогда клиент
   сверяет отпечаток сертификата из ссылки-приглашения); 3) режим регистрации; 4) администратор; 5) STUN/TURN;

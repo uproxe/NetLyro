@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 
 	"golang.org/x/sys/windows/svc"
 
@@ -32,6 +33,14 @@ func (service) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<- s
 	data := server.DefaultDataDir()
 	if v := os.Getenv("NETLYRO_DATA"); v != "" {
 		data = v
+	}
+	// Каталог из строки запуска службы: «netlyro-server.exe -data C:\ProgramData\NetLyro».
+	for i, a := range os.Args[1:] {
+		if (a == "-data" || a == "--data") && i+2 < len(os.Args) {
+			data = os.Args[i+2]
+		} else if v, ok := strings.CutPrefix(a, "-data="); ok {
+			data = v
+		}
 	}
 	go func() { done <- startServer(ctx, data) }()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
