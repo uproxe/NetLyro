@@ -114,7 +114,15 @@ func RunSetup(dataDir string, in io.Reader, out io.Writer, opt SetupOptions) err
 	if opt.Listen != "" {
 		cfg.Listen = opt.Listen
 	}
-	cfg.Listen = w.ask("Порт HTTPS (адрес:порт)", cfg.Listen)
+	for {
+		listen := NormalizeListen(w.ask("Порт HTTPS (номер, например 443 или 10443)", strings.TrimPrefix(cfg.Listen, ":")))
+		err := checkListen(listen)
+		if err == nil || opt.NonInteractive {
+			cfg.Listen = listen // без вопросов занятость порта покажет проверка сети в шаге 6
+			break
+		}
+		w.say("%v", err)
+	}
 
 	// 2. HTTPS
 	w.say("\nШаг 2 из 6. HTTPS.")
@@ -286,6 +294,29 @@ func localIPs() []string {
 		}
 	}
 	return out
+}
+
+// NormalizeListen превращает ответ «9443» в «:9443» (все адреса); «адрес:порт» оставляет как есть.
+func NormalizeListen(s string) string {
+	s = strings.TrimSpace(s)
+	if _, err := strconv.Atoi(s); err == nil {
+		return ":" + s
+	}
+	return s
+}
+
+// checkListen — порт указан верно и свободен (его не слушает другая программа, например nginx или VPN).
+func checkListen(listen string) error {
+	_, port, err := net.SplitHostPort(listen)
+	if n, perr := strconv.Atoi(port); err != nil || perr != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("неверный порт %q: нужен номер от 1 до 65535, например 10443", listen)
+	}
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		return fmt.Errorf("порт %s занят другой программой или нет прав (%v); выберите другой — проверить: ss -tlnp | grep ':%s '", port, err, port)
+	}
+	ln.Close()
+	return nil
 }
 
 // CheckNetwork проверяет, свободны ли порты и куда указывает домен. Возвращает строки отчёта.

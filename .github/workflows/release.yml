@@ -3,7 +3,9 @@
 # «Прямые соединения» для этого коммита тоже зелёные (если запускались), и публикует выпуск v<VERSION>
 # с заметками из docs/releases/<VERSION>.md (первая строка «# …» — заголовок выпуска). Переносы строк внутри
 # абзацев убираются: на странице выпуска GitHub показывает каждый перенос как новую строку.
-# «Только заметки» — обновить текст уже опубликованного выпуска (файлы не трогаются; можно запускать из dev).
+# «Только заметки» — обновить текст и отметку «предварительный» уже опубликованного выпуска (файлы не
+# трогаются; можно запускать из dev). Обычный (не предварительный) выпуск GitHub отмечает «Latest» и показывает
+# на главной странице репозитория — со ссылкой на файлы; на него же ведёт адрес /releases/latest.
 name: Выпуск
 run-name: Выпуск — ${{ github.ref_name }}
 
@@ -11,11 +13,11 @@ on:
   workflow_dispatch:
     inputs:
       prerelease:
-        description: 'Предварительный выпуск (для проверки)'
+        description: 'Предварительный выпуск (не показывается на главной странице как последний)'
         type: boolean
-        default: true
+        default: false
       notes_only:
-        description: 'Только обновить заметки уже опубликованного выпуска'
+        description: 'Только обновить заметки и отметку «предварительный» уже опубликованного выпуска'
         type: boolean
         default: false
 
@@ -110,9 +112,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Обновить заметки
+        env:
+          PRE: ${{ inputs.prerelease }}
         run: |
           VER="$(tr -d ' \r\n' < VERSION)"
           gh api "repos/$REPO/releases/tags/v$VER" >/dev/null || { echo "::error::выпуска v$VER нет"; exit 1; }
           python3 .github/release-notes.py "docs/releases/$VER.md" "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/title.txt"
-          gh release edit "v$VER" -R "$REPO" --title "$(cat "$RUNNER_TEMP/title.txt")" --notes-file "$RUNNER_TEMP/notes.md"
+          FLAGS=()
+          [ "$PRE" = true ] && FLAGS+=(--prerelease) || FLAGS+=(--prerelease=false --latest)
+          gh release edit "v$VER" -R "$REPO" --title "$(cat "$RUNNER_TEMP/title.txt")" --notes-file "$RUNNER_TEMP/notes.md" "${FLAGS[@]}"
           echo "заметки обновлены: https://github.com/$REPO/releases/tag/v$VER"
+          gh api "repos/$REPO/releases/tags/v$VER" --jq '"предварительный: \(.prerelease)"'
+          gh api "repos/$REPO/releases/latest" --jq '"последний (Latest): \(.tag_name)"' || echo "последнего (Latest) выпуска нет"

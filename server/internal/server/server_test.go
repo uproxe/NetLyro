@@ -867,9 +867,13 @@ func TestResetAndRecover(t *testing.T) {
 
 // ---------- панель ----------
 
+// adminClient ведёт себя как браузер: помнит Referrer-Policy страницы и отправляет формы с тем Origin, который
+// по правилам Fetch прислал бы браузер (при «no-referrer» — «null»). Без этого тесты проходили, а вход в панель
+// из настоящего браузера отвергался.
 type adminClient struct {
-	e *env
-	c *http.Client
+	e      *env
+	c      *http.Client
+	policy string
 }
 
 func (e *env) adminClient() *adminClient {
@@ -884,12 +888,25 @@ func (a *adminClient) get(path string) (int, string) {
 		a.e.t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	if strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
+		a.policy = resp.Header.Get("Referrer-Policy")
+	}
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(b)
 }
 
 func (a *adminClient) post(path string, form url.Values) (int, string) {
-	resp, err := a.c.PostForm(a.e.ts.URL+path, form)
+	if a.policy == "" {
+		a.get("/admin/login") // форма всегда отправляется со страницы панели
+	}
+	origin := a.e.ts.URL
+	if a.policy == "no-referrer" {
+		origin = "null"
+	}
+	req, _ := http.NewRequest(http.MethodPost, a.e.ts.URL+path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", origin)
+	resp, err := a.c.Do(req)
 	if err != nil {
 		a.e.t.Fatal(err)
 	}
@@ -1085,6 +1102,37 @@ func TestConfigValidate(t *testing.T) {
 	c.TURN.Secret = RandomID(32)
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSetupPortAnswer(t *testing.T) {
+	// ответ «номер порта» без двоеточия; занятый порт — переспросить
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	_, busyPort, _ := net.SplitHostPort(busy.Addr().String())
+	free, _ := net.Listen("tcp", "127.0.0.1:0")
+	_, freePort, _ := net.SplitHostPort(free.Addr().String())
+	free.Close()
+	if NormalizeListen(" 9443 ") != ":9443" || NormalizeListen("127.0.0.1:9443") != "127.0.0.1:9443" {
+		t.Fatal("NormalizeListen")
+	}
+	if err := checkListen("127.0.0.1:" + busyPort); err == nil || !strings.Contains(err.Error(), "занят") {
+		t.Fatalf("занятый порт: %v", err)
+	}
+	if err := checkListen("70000"); err == nil {
+		t.Fatal("порт 70000 принят")
+	}
+	if err := checkListen("127.0.0.1:" + freePort); err != nil {
+		t.Fatalf("свободный порт: %v", err)
+	}
+	c := Config{PublicHost: "127.0.0.1", Listen: freePort}
+	c.TLS.Mode = TLSModeSelf
+	c.TURN.Mode = TURNOff
+	if err := c.Validate(); err != nil || c.Listen != ":"+freePort {
+		t.Fatalf("listen из одного номера: %q %v", c.Listen, err)
 	}
 }
 

@@ -156,7 +156,9 @@ def _():
         h = {k.lower(): v for k, v in r.getheaders()}
         assert h.get("x-content-type-options") == "nosniff", (path, h)
         assert h.get("x-frame-options") == "DENY", (path, h)
-        assert h.get("referrer-policy") == "no-referrer", (path, h)
+        # панели — same-origin: иначе браузер отправляет её формы с «Origin: null» и вход невозможен
+        want = "same-origin" if path.startswith("/admin") else "no-referrer"
+        assert h.get("referrer-policy") == want, (path, h.get("referrer-policy"))
         assert "server" not in h and "x-powered-by" not in h, f"{path}: {h.get('server')}"
     r, _ = https("GET", "/admin/login")
     h = {k.lower(): v for k, v in r.getheaders()}
@@ -164,7 +166,27 @@ def _():
     for need in ["default-src 'none'", "frame-ancestors 'none'", "form-action 'self'"]:
         assert need in csp, f"CSP панели: {csp}"
     assert "no-store" in h.get("cache-control", ""), "панель кэшируется"
-    return "nosniff, DENY, no-referrer, CSP панели"
+    return "nosniff, DENY, no-referrer (у панели same-origin), CSP панели"
+
+
+ORIGIN = f"https://{HOST}:{PORT}"
+
+
+def browser_origin():
+    """Origin, который пришлёт браузер с формы панели: по правилам Fetch при «no-referrer» — «null»."""
+    r, _ = https("GET", "/admin/login")
+    return "null" if (r.getheader("Referrer-Policy") or "") == "no-referrer" else ORIGIN
+
+
+def admin_form(path, fields, cookie=None, origin=None):
+    h = {"Content-Type": "application/x-www-form-urlencoded", "Origin": origin or browser_origin()}
+    if cookie:
+        h["Cookie"] = cookie
+    return https("POST", path, urllib.parse.urlencode(fields), h)
+
+
+def admin_login(password):
+    return admin_form("/admin/login", {"login": args.admin, "password": password})
 
 
 @check("Панель без входа недоступна, формы без сеанса не работают")
@@ -172,18 +194,12 @@ def _():
     for path in ["/admin/", "/admin/users", "/admin/settings", "/admin/connections", "/admin/invites"]:
         r, body = https("GET", path)
         assert r.status in (302, 303) and "/admin/login" in (r.getheader("Location") or ""), (path, r.status)
-    form = urllib.parse.urlencode({"hours": "2"})
-    r, _ = https("POST", "/admin/invites", form, {"Content-Type": "application/x-www-form-urlencoded"})
+    r, _ = admin_form("/admin/invites", {"hours": "2"})
     assert r.status in (302, 303, 401, 403), r.status
     return "перенаправление на вход"
 
 
-def admin_login(password):
-    form = urllib.parse.urlencode({"login": args.admin, "password": password})
-    return https("POST", "/admin/login", form, {"Content-Type": "application/x-www-form-urlencoded"})
-
-
-@check("Вход в панель: cookie Secure, HttpOnly, SameSite=Strict; CSRF-токен в формах")
+@check("Вход в панель как из браузера: cookie Secure, HttpOnly, SameSite=Strict; CSRF-токен и Origin в формах")
 def _():
     r, _ = admin_login(args.admin_pass)
     assert r.status == 303, r.status
@@ -195,16 +211,16 @@ def _():
     assert r.status == 200
     m = re.search(r'name="csrf" value="([^"]+)"', body)
     assert m and len(m.group(1)) >= 20, "нет CSRF-токена"
-    # тот же запрос с сеансом, но без токена — отказ; с чужим Origin — отказ
-    form = urllib.parse.urlencode({"hours": "2"})
-    r, _ = https("POST", "/admin/invites", form, {"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie})
+    # как браузер: приглашение создаётся; без токена — отказ; с чужим Origin — отказ
+    r, body = admin_form("/admin/invites", {"hours": "2", "csrf": m.group(1)}, cookie)
+    assert r.status == 200 and "netlyro://join?" in body, f"приглашение из панели: {r.status}"
+    r, _ = admin_form("/admin/invites", {"hours": "2"}, cookie)
     assert r.status == 403, f"без CSRF: {r.status}"
-    form = urllib.parse.urlencode({"hours": "2", "csrf": m.group(1)})
-    r, _ = https("POST", "/admin/invites", form, {"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie,
-                                                  "Origin": "https://evil.example"})
+    r, _ = admin_form("/admin/invites", {"hours": "2", "csrf": m.group(1)}, cookie, "https://evil.example")
     assert r.status == 403, f"чужой Origin: {r.status}"
-    https("POST", "/admin/logout", urllib.parse.urlencode({"csrf": m.group(1)}),
-          {"Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie})
+    r, _ = admin_form("/admin/invites", {"hours": "2", "csrf": m.group(1)}, cookie, "null")
+    assert r.status == 403, f"Origin null: {r.status}"
+    admin_form("/admin/logout", {"csrf": m.group(1)}, cookie)
     r, _ = https("GET", "/admin/", headers={"Cookie": cookie})
     assert r.status in (302, 303), f"сеанс жив после выхода: {r.status}"
     return "выход завершает сеанс"
