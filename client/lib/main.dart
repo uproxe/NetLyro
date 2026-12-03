@@ -208,7 +208,11 @@ class _StartGateState extends State<StartGate> {
       case _Phase.onboarding:
         return OnboardingScreen(onDone: () => setState(() => phase = _Phase.home));
       case _Phase.home:
-        return HomeScreen(onLoggedOut: () => setState(() => phase = _Phase.onboarding));
+        return HomeScreen(onLoggedOut: () {
+          // Аккаунта на устройстве больше нет — фоновой службе нечего держать.
+          if (Platform.isAndroid) androidServiceStop();
+          setState(() => phase = _Phase.onboarding);
+        });
     }
   }
 }

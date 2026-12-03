@@ -285,5 +285,5 @@ fn движок_без_аккаунта() {
         }
         assert!(out.0.lock().unwrap().iter().any(|v| v["t"] == "reply" && v["id"] == 42 && v["ok"].is_object()));
     });
-    h.shutdown();
+    assert!(h.shutdown_wait(std::time::Duration::from_secs(10)), "движок не остановился");
 }

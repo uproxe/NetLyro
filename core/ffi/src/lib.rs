@@ -315,7 +315,8 @@ fn result_frame(r: Result<Value>, out_len: *mut usize) -> *mut u8 {
 fn start(cfg: &[u8], cb: Callback) -> Result<Value> {
     let mut g = BRIDGE.lock().unwrap();
     if let Some(b) = g.take() {
-        b.h.shutdown();
+        // Новый движок откроет ту же базу — прежний должен сначала её закрыть.
+        b.h.shutdown_wait(Duration::from_secs(5));
     }
     let v: Value = serde_json::from_slice(cfg)?;
     let cfg = config_from(&v)?;
@@ -425,7 +426,7 @@ pub unsafe extern "C" fn nl_free(ptr: *mut u8, len: usize) {
 #[unsafe(no_mangle)]
 pub extern "C" fn nl_stop() {
     if let Some(b) = BRIDGE.lock().unwrap().take() {
-        b.h.shutdown();
+        b.h.shutdown_wait(Duration::from_secs(3));
     }
 }
 

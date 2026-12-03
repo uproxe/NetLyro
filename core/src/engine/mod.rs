@@ -98,6 +98,8 @@ pub(crate) enum Internal {
 #[derive(Clone)]
 pub struct EngineHandle {
     tx: mpsc::UnboundedSender<Input>,
+    /// Поток движка завершился (база закрыта).
+    done: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
 }
 
 impl EngineHandle {
@@ -122,6 +124,18 @@ impl EngineHandle {
 
     pub fn shutdown(&self) {
         let _ = self.tx.send(Input::Shutdown);
+    }
+
+    /// Остановить и дождаться, пока поток движка закроет соединения и базу (не дольше `limit`). Без
+    /// ожидания процесс мог завершиться, пока движок ещё пишет в базу, — на macOS это падение при выходе.
+    pub fn shutdown_wait(&self, limit: Duration) -> bool {
+        self.shutdown();
+        let (m, c) = &*self.done;
+        let g = m.lock().unwrap_or_else(|e| e.into_inner());
+        match c.wait_timeout_while(g, limit, |done| !*done) {
+            Ok((g, _)) => *g,
+            Err(e) => *e.into_inner().0,
+        }
     }
 }
 
@@ -227,11 +241,16 @@ pub fn start(cfg: Config, host: Arc<dyn RtcHost>, out: Arc<dyn Output>) -> Resul
         .thread_name("netlyro-net")
         .enable_all()
         .build()?;
+    let done = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let flag = done.clone();
     std::thread::Builder::new().name("netlyro-core".into()).spawn(move || {
         rt.block_on(core.run(rx));
         rt.shutdown_timeout(Duration::from_secs(2));
+        let (m, c) = &*flag;
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        c.notify_all();
     })?;
-    Ok(EngineHandle { tx })
+    Ok(EngineHandle { tx, done })
 }
 
 fn open_key(cfg: &Config) -> Result<Zeroizing<[u8; 32]>> {

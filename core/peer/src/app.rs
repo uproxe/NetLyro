@@ -170,8 +170,8 @@ impl Client {
     pub async fn stop(self) -> Vec<ConnReport> {
         self.host.refresh_pairs().await;
         let reports = self.host.reports();
-        self.h.shutdown();
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let h = self.h.clone();
+        let _ = tokio::task::spawn_blocking(move || h.shutdown_wait(Duration::from_secs(5))).await;
         self.host.close_all().await;
         reports
     }
