@@ -260,13 +260,16 @@ func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
 	p := &page{Title: "Вход", Server: s.ServerName()}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	if err := r.ParseForm(); err != nil || !sameOrigin(r) {
-		s.log.Info("вход в панель: запрос с чужого сайта отвергнут", "ip", ip, "origin", r.Header.Get("Origin"))
+		s.log.Info("вход в панель: запрос с чужого сайта отвергнут", "ip", ip, "origin", r.Header.Get("Origin"),
+			"sec_fetch_site", r.Header.Get("Sec-Fetch-Site"), "host", r.Host)
 		http.Error(w, "Неверный запрос: форма отправлена не со страницы панели", http.StatusBadRequest)
 		return
 	}
 	if !loginTokenOK(r) {
 		// страница входа открыта давно, cookie удалены или форма отправлена не с этой страницы
-		s.log.Info("вход в панель: форма без действующего токена", "ip", ip)
+		_, ckErr := r.Cookie(loginCookie)
+		s.log.Info("вход в панель: форма без действующего токена", "ip", ip, "cookie", ckErr == nil,
+			"поле", r.PostFormValue("csrf") != "")
 		p.Error = "Страница входа устарела — введите логин и пароль ещё раз."
 		s.renderLogin(w, p, http.StatusBadRequest)
 		return
