@@ -74,8 +74,10 @@ jobs:
           workspaces: core/fuzz
           key: fuzz
           cache-on-failure: true
+      # cargo-fuzz из install-action собран под musl и по умолчанию собирает под ту же цель, а санитайзеру
+      # нужна glibc — цель указываем явно.
       - name: Сборка с AddressSanitizer
-        run: cargo fuzz build
+        run: cargo fuzz build --target x86_64-unknown-linux-gnu
       - name: Фаззинг (libFuzzer, по 3 минуты на цель)
         run: |
           # parse — сигнализация, кадры каналов, конверты, ссылки, привязка; olm — расшифровка Olm от
@@ -83,7 +85,7 @@ jobs:
           set -o pipefail
           for t in parse olm chunk; do
             echo "::group::$t"
-            cargo fuzz run "$t" -- -max_total_time=180 -rss_limit_mb=2048 -print_final_stats=1 2>&1 | tail -25
+            cargo fuzz run --target x86_64-unknown-linux-gnu "$t" -- -max_total_time=180 -rss_limit_mb=2048 -print_final_stats=1 2>&1 | tail -25
             echo "::endgroup::"
           done
       - uses: actions/upload-artifact@v4
