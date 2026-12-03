@@ -174,10 +174,16 @@ func (s *Server) admin(h adminHandler) http.HandlerFunc {
 }
 
 // sameOrigin — дополнительная защита от CSRF: если браузер прислал Origin или Referer, он должен быть нашим.
-// sameOrigin — запрос не пришёл явно с чужого сайта (дополнительная защита форм панели). «Origin: null»
-// браузер присылает, когда скрывает источник (политика Referrer-Policy, настройки приватности, расширения),
-// — по нему ничего не понять, и тогда защищают токен формы и cookie с SameSite=Strict.
+// sameOrigin — запрос не пришёл с чужого сайта (дополнительная защита форм панели; основная — токены форм).
+// Первым смотрим Sec-Fetch-Site: его ставит сам браузер, страница подделать не может. Origin бывает «null» —
+// так браузер скрывает источник (строгие настройки приватности, расширения), и тогда по нему ничего не понять.
 func sameOrigin(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return true
+	case "same-site", "cross-site":
+		return false
+	}
 	for _, hdr := range []string{"Origin", "Referer"} {
 		if v := r.Header.Get(hdr); v != "" && v != "null" {
 			u, err := url.Parse(v)

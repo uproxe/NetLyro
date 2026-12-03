@@ -216,6 +216,12 @@ def _():
     assert r.status == 400, f"вход без токена формы: {r.status}"
     r, _ = admin_login(args.admin_pass, origin="null")
     assert r.status == 303, f"вход с Origin null: {r.status}"
+    # браузер сам сообщил «с другого сайта» (Sec-Fetch-Site) — отказ даже с токеном
+    ck, tok = login_page()
+    r, _ = https("POST", "/admin/login", urllib.parse.urlencode({"login": args.admin, "password": args.admin_pass, "csrf": tok}),
+                 {"Content-Type": "application/x-www-form-urlencoded", "Cookie": ck, "Origin": "null",
+                  "Sec-Fetch-Site": "cross-site"})
+    assert r.status == 400, f"Sec-Fetch-Site cross-site: {r.status}"
     r, _ = admin_login(args.admin_pass)
     assert r.status == 303, r.status
     ck = r.getheader("Set-Cookie") or ""

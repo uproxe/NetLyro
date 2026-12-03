@@ -934,11 +934,15 @@ func TestAdminLoginFormToken(t *testing.T) {
 	h, _ := HashPassword("пароль-администратора")
 	_ = e.s.store.CreateAdmin("admin", h)
 	good := url.Values{"login": {"admin"}, "password": {"пароль-администратора"}}
+	fetchSite := ""
 	send := func(a *adminClient, origin string, form url.Values) int {
 		req, _ := http.NewRequest(http.MethodPost, e.ts.URL+"/admin/login", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		if origin != "" {
 			req.Header.Set("Origin", origin)
+		}
+		if fetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", fetchSite)
 		}
 		resp, err := a.c.Do(req)
 		if err != nil {
@@ -979,6 +983,18 @@ func TestAdminLoginFormToken(t *testing.T) {
 	// сразу после отказов правильный вход проходит — они не считались неудачными попытками
 	if st := send(a, e.ts.URL, withToken(a)); st != http.StatusSeeOther {
 		t.Fatalf("вход после отказов: %d", st)
+	}
+	// как браузер с жёсткой приватностью (так было у NetLoom): Origin null, но Sec-Fetch-Site: same-origin
+	fetchSite = "same-origin"
+	c := e.adminClient()
+	if st := send(c, "null", withToken(c)); st != http.StatusSeeOther {
+		t.Fatalf("Origin null, Sec-Fetch-Site same-origin: %d", st)
+	}
+	// браузер сообщил, что запрос с другого сайта, — отказ даже с токеном
+	fetchSite = "cross-site"
+	b := e.adminClient()
+	if st := send(b, "null", withToken(b)); st != http.StatusBadRequest {
+		t.Fatalf("Sec-Fetch-Site cross-site: %d", st)
 	}
 }
 
