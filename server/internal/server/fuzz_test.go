@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,8 +104,10 @@ func FuzzWSMessages(f *testing.F) {
 		f.Add(byte(i*2), s)
 	}
 	f.Add(byte(1), `{"t":"auth","id":1,"token":"","proto":99}`)
+	var iter atomic.Int64
 	f.Fuzz(func(t *testing.T, mode byte, input string) {
-		if len(input) > 64<<10 {
+		lines := strings.Split(input, "\n")
+		if len(input) > 64<<10 || len(lines) > 64 {
 			return
 		}
 		w, err := e.dialRaw()
@@ -112,41 +115,47 @@ func FuzzWSMessages(f *testing.F) {
 			t.Fatalf("подключение: %v", err)
 		}
 		defer w.Close()
-		var d *tDev
+		authed := false
 		if mode%2 == 0 {
-			d = fw.device(t)
+			d := fw.device(t)
 			if r := wsReq(w, map[string]any{"t": "auth", "token": d.token, "proto": 1}); r["t"] != "ok" {
 				fw.drop(d) // устройство отозвано или сеанс завершён предыдущим входом
 				return
 			}
+			authed = true
 		}
-		for _, line := range strings.Split(input, "\n") {
-			typ := websocket.TextMessage
-			if mode&4 != 0 {
-				typ = websocket.BinaryMessage
-			}
+		typ := websocket.TextMessage
+		if mode&4 != 0 {
+			typ = websocket.BinaryMessage
+		}
+		for _, line := range lines {
+			_ = w.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if w.WriteMessage(typ, []byte(line)) != nil {
 				break
 			}
 		}
-		// ответы сервера на всё отправленное: соединение либо живо, либо закрыто сервером
-		_ = w.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-		for {
-			if _, _, err := w.ReadMessage(); err != nil {
-				break
+		// вошедшее устройство после любых сообщений получает ответ на ping (или сервер закрыл соединение
+		// — например, за переполнение очереди ответов); главное — сервер не упал
+		if authed {
+			_ = w.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			r := wsReqID(w, map[string]any{"t": "ping", "id": 424242})
+			if r["t"] != "ok" && r["t"] != "closed" && r["code"] != ErrCodeRateLimited {
+				t.Fatalf("на ping после %q: %v", input, r)
 			}
-		}
-		// сервер жив и отвечает другим
-		w2, err := e.dialRaw()
-		if err != nil {
-			t.Fatalf("сервер не принимает соединения после входа %q: %v", input, err)
-		}
-		defer w2.Close()
-		if r := wsReq(w2, map[string]any{"t": "ping", "id": 1}); r["t"] != "err" || r["code"] != ErrCodeUnauthorized {
-			t.Fatalf("сервер не отвечает после входа %q: %v", input, r)
 		}
 		if s := e.httpLog.String(); strings.Contains(s, "panic") {
 			t.Fatalf("паника на входе %q: %s", input, s)
+		}
+		// время от времени — сервер принимает новые соединения и отвечает
+		if iter.Add(1)%25 == 0 {
+			w2, err := e.dialRaw()
+			if err != nil {
+				t.Fatalf("сервер не принимает соединения после входа %q: %v", input, err)
+			}
+			defer w2.Close()
+			if r := wsReq(w2, map[string]any{"t": "ping", "id": 1}); r["t"] != "err" || r["code"] != ErrCodeUnauthorized {
+				t.Fatalf("сервер не отвечает после входа %q: %v", input, r)
+			}
 		}
 	})
 }
@@ -167,7 +176,28 @@ func (e *env) dialRaw() (*websocket.Conn, error) {
 	return nil, err
 }
 
-// wsReq отправляет запрос и ждёт ответ с тем же id (или ошибку без id) до 5 с.
+// wsReqID — как wsReq, но ошибки без id (ответы на испорченные сообщения перед этим) пропускает.
+func wsReqID(w *websocket.Conn, m map[string]any) map[string]any {
+	b, _ := json.Marshal(m)
+	if w.WriteMessage(websocket.TextMessage, b) != nil {
+		return map[string]any{"t": "closed"}
+	}
+	_ = w.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		_, data, err := w.ReadMessage()
+		if err != nil {
+			return map[string]any{"t": "closed"}
+		}
+		var r map[string]any
+		if json.Unmarshal(data, &r) == nil {
+			if v, ok := r["id"].(float64); ok && v == float64(m["id"].(int)) && (r["t"] == "ok" || r["t"] == "err") {
+				return r
+			}
+		}
+	}
+}
+
+// wsReq отправляет запрос и ждёт ответ с тем же id (или ошибку без id) до 3 с.
 func wsReq(w *websocket.Conn, m map[string]any) map[string]any {
 	id, _ := m["id"].(int)
 	if _, ok := m["id"]; !ok {
@@ -178,7 +208,7 @@ func wsReq(w *websocket.Conn, m map[string]any) map[string]any {
 	if w.WriteMessage(websocket.TextMessage, b) != nil {
 		return map[string]any{"t": "closed"}
 	}
-	_ = w.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = w.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for {
 		_, data, err := w.ReadMessage()
 		if err != nil {

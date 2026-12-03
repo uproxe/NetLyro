@@ -138,7 +138,7 @@ func RunSetup(dataDir string, in io.Reader, out io.Writer, opt SetupOptions) err
 	switch cfg.TLS.Mode {
 	case TLSModeACME:
 		if isIP {
-			return errors.New("Let's Encrypt не выдаёт сертификаты на IP в этом режиме — выберите самоподписанный")
+			return errors.New("сертификат Let's Encrypt на IP в этом режиме не выдаётся — выберите самоподписанный")
 		}
 		cfg.TLS.ACMEEmail = w.ask("Почта для уведомлений Let's Encrypt (можно пусто)", opt.ACMEEmail)
 		cfg.HTTPRedirect = ""
