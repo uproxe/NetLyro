@@ -867,9 +867,13 @@ func TestResetAndRecover(t *testing.T) {
 
 // ---------- панель ----------
 
+// adminClient ведёт себя как браузер: помнит Referrer-Policy страницы и отправляет формы с тем Origin, который
+// по правилам Fetch прислал бы браузер (при «no-referrer» — «null»). Без этого тесты проходили, а вход в панель
+// из настоящего браузера отвергался.
 type adminClient struct {
-	e *env
-	c *http.Client
+	e      *env
+	c      *http.Client
+	policy string
 }
 
 func (e *env) adminClient() *adminClient {
@@ -884,12 +888,25 @@ func (a *adminClient) get(path string) (int, string) {
 		a.e.t.Fatal(err)
 	}
 	defer resp.Body.Close()
+	if strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
+		a.policy = resp.Header.Get("Referrer-Policy")
+	}
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(b)
 }
 
 func (a *adminClient) post(path string, form url.Values) (int, string) {
-	resp, err := a.c.PostForm(a.e.ts.URL+path, form)
+	if a.policy == "" {
+		a.get("/admin/login") // форма всегда отправляется со страницы панели
+	}
+	origin := a.e.ts.URL
+	if a.policy == "no-referrer" {
+		origin = "null"
+	}
+	req, _ := http.NewRequest(http.MethodPost, a.e.ts.URL+path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", origin)
+	resp, err := a.c.Do(req)
 	if err != nil {
 		a.e.t.Fatal(err)
 	}

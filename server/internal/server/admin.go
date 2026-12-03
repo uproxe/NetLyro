@@ -106,6 +106,10 @@ func adminHeaders(w http.ResponseWriter) {
 	// без JavaScript вообще: XSS негде выполниться, даже если что-то просочится в разметку
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("Cache-Control", "no-store")
+	// Не «no-referrer», как у остальных ответов: с ним браузер отправляет формы с «Origin: null», и проверка
+	// sameOrigin отвергла бы любой вход и любое действие в панели. «same-origin» — Origin и Referer только своему
+	// серверу, чужим сайтам — ничего.
+	h.Set("Referrer-Policy", "same-origin")
 }
 
 func (s *Server) adminIPAllowed(r *http.Request) bool {
@@ -166,6 +170,8 @@ func (s *Server) admin(h adminHandler) http.HandlerFunc {
 }
 
 // sameOrigin — дополнительная защита от CSRF: если браузер прислал Origin или Referer, он должен быть нашим.
+// sameOrigin — запрос пришёл со страницы этого же сервера (защита форм панели от подделки с чужих сайтов).
+// «Origin: null» (так браузер скрывает источник) — не наш.
 func sameOrigin(r *http.Request) bool {
 	for _, hdr := range []string{"Origin", "Referer"} {
 		if v := r.Header.Get(hdr); v != "" {
