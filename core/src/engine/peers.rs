@@ -31,6 +31,10 @@ pub(crate) struct Conn {
     pub offerer: bool,
     pub connected: bool,
     pub answered: bool,
+    /// Канал `msg` открыт у нас.
+    pub chan_open: bool,
+    pub chan_open_at: Instant,
+    /// Канал открыт, и собеседник его уже слушает, — можно отправлять (см. [`Core::msg_ready`]).
     pub msg_open: bool,
     pub started: Instant,
     pub bad_since: Option<Instant>,
@@ -95,6 +99,17 @@ impl Core {
         for (dev, why) in close {
             tracing_log(&format!("соединение с {dev}: закрываю ({why})"));
             self.close_conn(&dev, why).await;
+        }
+        // Канал открыт, а собеседник молчит (версия без `hello`) — начинаем отправку сами.
+        let quiet: Vec<String> = self
+            .peers
+            .conns
+            .iter()
+            .filter(|(_, c)| c.chan_open && !c.msg_open && c.chan_open_at.elapsed() > Duration::from_millis(1500))
+            .map(|(d, _)| d.clone())
+            .collect();
+        for dev in quiet {
+            self.msg_ready(&dev).await?;
         }
         // Новые соединения: собеседник в сети и есть что передать.
         let mut want = vec![];
@@ -326,6 +341,8 @@ impl Core {
                 offerer: true,
                 connected: false,
                 answered: false,
+                chan_open: false,
+                chan_open_at: Instant::now(),
                 msg_open: false,
                 started: Instant::now(),
                 bad_since: None,
@@ -424,6 +441,8 @@ impl Core {
                                 offerer: false,
                                 connected: false,
                                 answered: true,
+                                chan_open: false,
+                                chan_open_at: Instant::now(),
                                 msg_open: false,
                                 started: Instant::now(),
                                 bad_since: None,
@@ -519,13 +538,14 @@ impl Core {
                 if label == MSG_CHANNEL {
                     self.on_msg_open(&dev).await?;
                 } else if let Some(id) = file_id_from_label(&label) {
-                    self.file_channel_open(&dev, id);
+                    self.file_channel_open(&dev, id).await;
                 }
             }
             RtcEvent::ChannelClosed { label, .. } => {
                 if label == MSG_CHANNEL {
                     if let Some(c) = self.peers.conns.get_mut(&dev) {
                         c.msg_open = false;
+                        c.chan_open = false;
                         c.bad_since.get_or_insert_with(Instant::now);
                     }
                     self.emit_peer(&dev);
@@ -540,6 +560,8 @@ impl Core {
                 if let Some(c) = self.peers.conns.get_mut(&dev) {
                     c.last_active = Instant::now();
                 }
+                // Собеседник прислал что-то — значит, слушает канал.
+                self.msg_ready(&dev).await?;
                 let owner = self.peers.conns.get(&dev).map(|c| c.owner.clone()).unwrap_or_default();
                 let w = decode_msg_frame(&text)?;
                 let env = self.open_env(&dev, &owner, &w)?;
@@ -558,17 +580,39 @@ impl Core {
         Ok(())
     }
 
+    /// Канал `msg` открылся у нас. Сторона, принявшая канал (answer), сразу сообщает `hello`: libwebrtc в
+    /// приложениях копит сообщения, пришедшие раньше, чем приложение начало слушать канал, и при выдаче
+    /// может потерять одно из них. Поэтому создавшая канал сторона начинает отправку, только когда
+    /// собеседник что-то прислал (или через 1,5 секунды — для версий без `hello`).
     async fn on_msg_open(&mut self, dev: &str) -> Result<()> {
         let Some(c) = self.peers.conns.get_mut(dev) else { return Ok(()) };
-        if c.msg_open {
+        if c.chan_open {
+            return Ok(());
+        }
+        c.chan_open = true;
+        c.chan_open_at = Instant::now();
+        c.last_active = Instant::now();
+        if c.offerer {
+            tracing_log(&format!("канал msg с {dev} открыт, жду собеседника"));
+            return Ok(());
+        }
+        self.msg_ready(dev).await
+    }
+
+    /// Собеседник слушает канал `msg`: отправить всё, что ждёт.
+    pub(crate) async fn msg_ready(&mut self, dev: &str) -> Result<()> {
+        let Some(c) = self.peers.conns.get_mut(dev) else { return Ok(()) };
+        if c.msg_open || !c.chan_open {
             return Ok(());
         }
         c.msg_open = true;
-        c.last_active = Instant::now();
-        let owner = c.owner.clone();
+        let (owner, offerer) = (c.owner.clone(), c.offerer);
         let own = owner == self.acct()?.login;
         tracing_log(&format!("канал msg с {dev} открыт"));
         self.emit_peer(dev);
+        if !offerer {
+            self.send_dc(dev, "hello", json!({})).await?;
+        }
         self.flush_pending(dev).await?;
         if own {
             self.sync_hello(dev).await?;
@@ -599,6 +643,7 @@ impl Core {
                 self.emit("edit.rejected", json!({"id": b["id"], "chat": owner}));
             }
             "delete" if !own => self.recv_delete(owner, &b)?,
+            "hello" => {}
             k if k.starts_with("file.") && !own => self.recv_file_control(dev, owner, k, &b).await?,
             "sync.hello" if own => self.recv_sync_hello(dev, &b).await?,
             "sync.events" if own => self.recv_sync_events(dev, &b).await?,

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 
 use super::db::{FileRow, Msg};
@@ -48,7 +48,13 @@ pub(crate) struct Transfers {
     pub last_chunk: HashMap<String, Instant>,
     /// Входящие, куски которых идут сейчас (состояние «передаётся» уже записано).
     pub receiving: HashSet<String>,
+    /// Отправка: (файл, устройство) → «получатель готов» (`file.ready`).
+    pub ready: HashMap<(String, String), Arc<Notify>>,
 }
+
+/// Сколько ждать `file.ready` от получателя. Версии до 0.5 его не присылают — тогда отправка
+/// начинается по истечении этого времени.
+const READY_WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Progress {
     bytes: u64,
@@ -99,6 +105,7 @@ fn guess_mime(path: &Path) -> &'static str {
 }
 
 /// Отправка кусков в канал. Ошибка `file:…` — с файлом (изменён, удалён), `net:…` — с соединением.
+#[allow(clippy::too_many_arguments)]
 async fn send_chunks(
     host: Arc<dyn RtcHost>,
     conn: &str,
@@ -107,10 +114,14 @@ async fn send_chunks(
     from: u64,
     tx: &mpsc::UnboundedSender<Input>,
     id: &str,
+    ready: Arc<Notify>,
 ) -> std::result::Result<u64, String> {
     let size = of.offer.size;
     let mut reader = of.reader(from).map_err(|e| format!("file:{e}"))?;
     host.open_channel(conn, label).await.map_err(|e| format!("net:{e}"))?;
+    if tokio::time::timeout(READY_WAIT, ready.notified()).await.is_err() {
+        tracing_log(&format!("файл {id}: получатель не сообщил о готовности — начинаю без этого"));
+    }
     let mut sent = (from * CHUNK_SIZE as u64).min(size);
     let mut last = Instant::now();
     while let Some((i, sealed)) = reader.next_chunk().map_err(|e| format!("file:{e}"))? {
@@ -245,8 +256,10 @@ impl Core {
         self.ensure_progress(&row.id);
         let (host, tx, id, dev_owned) = (self.host.clone(), self.tx.clone(), row.id.clone(), dev.to_owned());
         let label = file_channel_label(&row.id);
+        let ready = Arc::new(Notify::new());
+        self.xfer.ready.insert(key.clone(), ready.clone());
         let h = tokio::spawn(async move {
-            let result = send_chunks(host, &conn, &label, of, from, &tx, &id).await;
+            let result = send_chunks(host, &conn, &label, of, from, &tx, &id, ready).await;
             let _ = tx.send(Input::Internal(Internal::FileSendEnded { id, dev: dev_owned, result }));
         });
         self.xfer.sending.insert(key, h);
@@ -263,6 +276,7 @@ impl Core {
         // Задачу могли уже заменить новой (получатель попросил продолжить заново).
         if self.xfer.sending.get(&key).is_some_and(|h| h.is_finished()) {
             self.xfer.sending.remove(&key);
+            self.xfer.ready.remove(&key);
         }
         match result {
             Ok(n) => tracing_log(&format!("файл {id}: отправлено {n} байт на {dev}, жду подтверждения")),
@@ -287,6 +301,7 @@ impl Core {
             if let Some(h) = self.xfer.sending.remove(&k) {
                 h.abort();
             }
+            self.xfer.ready.remove(&k);
             devs.push(k.1);
         }
         devs
@@ -548,6 +563,11 @@ impl Core {
                 }
                 self.start_send(dev, &row, c.from.unwrap_or(0)).await?;
             }
+            file_kind::READY if row.outgoing => {
+                if let Some(n) = self.xfer.ready.get(&(row.id.clone(), dev.to_owned())) {
+                    n.notify_one();
+                }
+            }
             file_kind::DONE if row.outgoing => {
                 self.abort_sending(&row.id, Some(dev));
                 self.close_file_channel(dev, &row.id).await;
@@ -590,9 +610,13 @@ impl Core {
     // ---------- соединения ----------
 
     /// Канал файла открыт (у получателя — отправителем).
-    pub fn file_channel_open(&mut self, dev: &str, id: &str) {
+    pub async fn file_channel_open(&mut self, dev: &str, id: &str) {
         if self.xfer.wanted.get(id).is_some_and(|d| d == dev) {
             self.xfer.last_chunk.insert(id.to_owned(), Instant::now());
+            // Канал открыт, и интерфейс его уже слушает, — отправитель может слать куски.
+            if let Err(e) = self.send_dc(dev, file_kind::READY, json!({"id": id})).await {
+                tracing_log(&format!("файл {id}: file.ready не ушёл: {e}"));
+            }
         }
     }
 

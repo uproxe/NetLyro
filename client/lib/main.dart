@@ -7,8 +7,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/bridge.dart';
+import 'core/calls.dart';
 import 'core/platform.dart';
 import 'core/rtc.dart';
+import 'ui/call.dart';
 import 'ui/common.dart';
 import 'ui/home.dart';
 import 'ui/onboarding.dart';
@@ -32,6 +34,8 @@ class NetLyroApp extends StatelessWidget {
       locale: const Locale('ru'),
       supportedLocales: const [Locale('ru')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      // Экран звонка — поверх любого открытого экрана.
+      builder: (context, child) => Stack(children: [child ?? const SizedBox.shrink(), const CallOverlay()]),
       home: const StartGate(),
     );
   }
@@ -106,6 +110,7 @@ class _StartGateState extends State<StartGate> {
         'key': key,
         'relay_only': false,
       });
+      Calls.I.attach();
       final st = await Engine.I.reqMap('state');
       setState(() => phase = st['account'] == null ? _Phase.onboarding : _Phase.home);
     } on EngineError catch (e) {

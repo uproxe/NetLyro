@@ -1,5 +1,7 @@
 // Настройки: аккаунт, личная ссылка, папка загрузок, автоочистка, пароль, выход.
 
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -68,15 +70,67 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> with EngineEvents {
+class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsBindingObserver {
   Map<String, dynamic> settings = {};
   String link = '';
+  Map<String, bool> perms = {};
 
   @override
   void initState() {
     super.initState();
     _load();
     listen('state', (_) => _load());
+    if (Platform.isAndroid) {
+      WidgetsBinding.instance.addObserver(this);
+      _perms();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Вернулись из настроек системы — разрешения могли измениться.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (s == AppLifecycleState.resumed) _perms();
+  }
+
+  Future<void> _perms() async {
+    final p = await androidPermissions();
+    if (mounted) setState(() => perms = p);
+  }
+
+  Future<void> _fix(String what) async {
+    await androidFix(what);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    _perms();
+  }
+
+  List<Widget> _androidSection() {
+    Widget row(String key, IconData icon, String title, String ok, String bad) {
+      final good = perms[key] ?? true;
+      return ListTile(
+        leading: Icon(icon, color: good ? null : Colors.amber),
+        title: Text(title),
+        subtitle: Text(good ? ok : bad),
+        trailing: good ? const Icon(Icons.check, color: brandAccent) : const Icon(Icons.chevron_right),
+        onTap: good ? null : () => _fix(key),
+      );
+    }
+
+    return [
+      const SectionTitle('Звонки и уведомления'),
+      row('notifications', Icons.notifications_outlined, 'Уведомления', 'Разрешены',
+          'Выключены — входящие сообщения и звонки не будут видны. Нажмите, чтобы разрешить'),
+      row('full_screen', Icons.phone_in_talk_outlined, 'Звонок на заблокированном экране', 'Разрешён',
+          'Не разрешён — входящий звонок будет только уведомлением. Нажмите, чтобы разрешить'),
+      row('battery', Icons.battery_saver_outlined, 'Работа в фоне', 'Без ограничений экономии заряда',
+          'Система может остановить приложение — сообщения и звонки придут только после его открытия. '
+              'Нажмите, чтобы снять ограничение'),
+    ];
   }
 
   Future<void> _load() async {
@@ -169,6 +223,7 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents {
                 onPressed: link.isEmpty ? null : () => copyText(link, 'Ссылка скопирована'),
               ),
             ),
+            if (Platform.isAndroid) ..._androidSection(),
             const SectionTitle('Файлы'),
             ListTile(
               leading: const Icon(Icons.folder_outlined),
@@ -210,8 +265,8 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents {
             const ListTile(
               leading: Icon(Icons.info_outline),
               title: Text('NetLyro'),
-              subtitle: Text('Сообщения и файлы — напрямую между устройствами, со сквозным шифрованием. '
-                  'Сервер не хранит ни сообщений, ни файлов.'),
+              subtitle: Text('Сообщения, файлы и звонки — напрямую между устройствами, со сквозным шифрованием. '
+                  'Сервер не хранит ни сообщений, ни файлов, ни звонков.'),
             ),
             const SizedBox(height: 24),
           ]);

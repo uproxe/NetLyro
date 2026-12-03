@@ -5,6 +5,9 @@
 	<!-- Без песочницы: приложению нужны прямые соединения (UDP), выбранные пользователем файлы и папка загрузок. -->
 	<key>com.apple.security.app-sandbox</key>
 	<false/>
+	<!-- Микрофон для звонков (при подписи с усиленной защитой среды без этого доступа нет). -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
 	<key>com.apple.security.cs.allow-jit</key>
 	<true/>
 </dict>

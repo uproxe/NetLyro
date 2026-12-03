@@ -39,8 +39,10 @@ fn конверты_звонка() {
     assert!(CallBody::new("").check().is_err());
     assert!(CallBody::new("x").conn("").check().is_err());
     assert!(CallBody::new("x").reason(&"r".repeat(65)).check().is_err());
-    assert!(CALL_RING_SECS < CALL_INCOMING_SECS, "входящий звонит дольше, чем ждёт вызывающий");
 }
+
+// Входящий звонит дольше, чем ждёт ответа вызывающий.
+const _: () = assert!(CALL_RING_SECS < CALL_INCOMING_SECS);
 
 #[test]
 fn кадры_и_сигнализация() {

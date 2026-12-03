@@ -2,10 +2,12 @@
 // смена ключей собеседников, отзыв устройства).
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
 import '../core/bridge.dart';
+import '../core/calls.dart';
 import '../core/platform.dart';
 import 'chats.dart';
 import 'common.dart';
@@ -56,6 +58,8 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
   void initState() {
     super.initState();
     AppState.I.refresh();
+    // Android: служба держит связь с сервером, пока приложение свёрнуто (сообщения и звонки).
+    if (Platform.isAndroid) androidServiceStart();
     listen('state', (v) => AppState.I.set(v));
     listen('auth.required', (v) => _relogin('${v['message'] ?? ''}'));
     listen('password.change_required', (_) => changePasswordDialog(context, forced: true));
@@ -89,9 +93,18 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
     listen('file.error', (v) => toast('Файл «${v['name']}» не отправлен: ${v['message']}'));
     listen('edit.rejected', (_) => toast('Собеседник уже прочитал сообщение — изменить нельзя.'));
     listen('incoming', (v) {
-      if (v['chat'] == openChat) return;
       final m = (v['msg'] as Map?) ?? {};
-      final what = m['kind'] == 'file' ? 'файл «${m['file']?['name']}»' : '«${'${m['text']}'.replaceAll('\n', ' ')}»';
+      if (Platform.isAndroid && !Calls.I.foreground) {
+        // Пропущенный звонок Android покажет сам (уведомление «пропущенный»).
+        if (m['kind'] != 'call') androidMessageNotify('${v['chat']}', '${v['chat']}');
+        return;
+      }
+      if (v['chat'] == openChat) return;
+      final what = switch (m['kind']) {
+        'file' => 'файл «${m['file']?['name']}»',
+        'call' => 'пропущенный звонок',
+        _ => '«${'${m['text']}'.replaceAll('\n', ' ')}»',
+      };
       toast('${v['chat']}: $what');
     });
   }

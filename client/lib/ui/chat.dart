@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/bridge.dart';
+import '../core/calls.dart';
 import '../core/platform.dart';
 import 'common.dart';
 import 'contacts.dart';
@@ -216,11 +217,21 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
     if (ok) await guard(() => Engine.I.req('contacts.accept_key', {'login': login}));
   }
 
+  Future<void> _call() async {
+    try {
+      await Calls.I.start(login);
+    } catch (e) {
+      toast(e is EngineError ? humanError(e) : '$e'.replaceFirst('Bad state: ', ''));
+    }
+  }
+
   void _menu(Map<String, dynamic> m, Offset? at) async {
     final mine = m['outgoing'] == true;
     final isText = m['kind'] == 'text';
+    final isCall = m['kind'] == 'call';
     final f = (m['file'] as Map?)?.cast<String, dynamic>();
     final actions = <(IconData, String, String)>[
+      if (isCall) (Icons.call, 'Позвонить', 'call'),
       if (isText) (Icons.copy, 'Копировать', 'copy'),
       if (mine && isText && m['status'] != 'read' && m['status'] != 'failed') (Icons.edit, 'Изменить', 'edit'),
       if (f != null && f['state'] == 'done' && '${f['path']}'.isNotEmpty) ...[
@@ -230,7 +241,8 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
       if (f != null && !['done', 'cancelled', 'rejected', 'elsewhere'].contains(f['state']))
         (Icons.cancel_outlined, 'Отменить передачу', 'cancel'),
       (Icons.delete_outline, 'Удалить у меня', 'del'),
-      if (mine) (Icons.delete_forever_outlined, 'Удалить у всех', 'delall'),
+      // Запись о звонке у каждого своя — удалить её у собеседника нельзя.
+      if (mine && !isCall) (Icons.delete_forever_outlined, 'Удалить у всех', 'delall'),
     ];
     String? r;
     if (at != null && isDesktop) {
@@ -254,6 +266,8 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
     }
     if (!mounted || r == null) return;
     switch (r) {
+      case 'call':
+        _call();
       case 'copy':
         copyText('${m['text']}');
       case 'edit':
@@ -307,6 +321,13 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
             ),
           ]),
         ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.call_outlined),
+            tooltip: 'Позвонить',
+            onPressed: contact['key_changed'] == true ? null : _call,
+          ),
+        ],
       ),
       body: Column(children: [
         if (contact['key_changed'] == true)
@@ -473,11 +494,13 @@ class _Bubble extends StatelessWidget {
     final meta = Row(mainAxisSize: MainAxisSize.min, children: [
       if (m['edited'] == true) const Text('изменено · ', style: TextStyle(fontSize: 11, color: brandMuted)),
       Text(formatClock(ts), style: const TextStyle(fontSize: 11, color: brandMuted)),
-      if (mine) ...[const SizedBox(width: 4), statusIcon('${m['status']}', size: 14)],
+      if (mine && m['kind'] != 'call') ...[const SizedBox(width: 4), statusIcon('${m['status']}', size: 14)],
     ]);
-    final body = m['kind'] == 'file'
-        ? _FileBody(f: (m['file'] as Map).cast<String, dynamic>(), mine: mine)
-        : Text('${m['text']}', style: const TextStyle(fontSize: 15, height: 1.3));
+    final body = switch (m['kind']) {
+      'file' => _FileBody(f: (m['file'] as Map).cast<String, dynamic>(), mine: mine),
+      'call' => _CallBody(c: ((m['call'] as Map?) ?? const {}).cast<String, dynamic>(), mine: mine),
+      _ => Text('${m['text']}', style: const TextStyle(fontSize: 15, height: 1.3)),
+    };
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: GestureDetector(
@@ -508,6 +531,32 @@ class _Bubble extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Запись о звонке в переписке.
+class _CallBody extends StatelessWidget {
+  const _CallBody({required this.c, required this.mine});
+  final Map<String, dynamic> c;
+  final bool mine;
+
+  @override
+  Widget build(BuildContext context) {
+    final result = '${c['result']}';
+    final answered = result == 'answered';
+    final bad = result == 'missed' || (!mine && result == 'declined');
+    final secs = (c['seconds'] as num?)?.toInt() ?? 0;
+    final icon = answered ? (mine ? Icons.call_made : Icons.call_received) : (mine ? Icons.call_made : Icons.call_missed);
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(icon, size: 18, color: bad ? Colors.redAccent : brandAccent),
+      const SizedBox(width: 8),
+      Flexible(
+        child: Text(
+          answered ? '${callResultText(result, mine)} · ${callDuration(secs)}' : callResultText(result, mine),
+          style: TextStyle(fontSize: 15, color: bad ? Colors.redAccent : null),
+        ),
+      ),
+    ]);
   }
 }
 

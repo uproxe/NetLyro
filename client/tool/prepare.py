@@ -40,6 +40,9 @@ def android():
     xml = app / "src" / "main" / "res" / "xml"
     xml.mkdir(parents=True, exist_ok=True)
     shutil.copy(PLAT / "android" / "file_paths.xml", xml / "file_paths.xml")
+    drawable = app / "src" / "main" / "res" / "drawable"
+    drawable.mkdir(parents=True, exist_ok=True)
+    shutil.copy(PLAT / "android" / "ic_stat_netlyro.xml", drawable / "ic_stat_netlyro.xml")
 
     manifest = app / "src" / "main" / "AndroidManifest.xml"
     patch(manifest, [
@@ -48,7 +51,23 @@ def android():
          '    <uses-permission android:name="android.permission.INTERNET"/>\n'
          '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n'
          '    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>\n'
-         '    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>'),
+         '    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>\n'
+         # Звонки: микрофон, громкая связь, экран у уха, вибрация.
+         '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
+         '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>\n'
+         '    <uses-permission android:name="android.permission.WAKE_LOCK"/>\n'
+         '    <uses-permission android:name="android.permission.VIBRATE"/>\n'
+         # Фоновая служба «на связи» и её тип во время звонка.
+         '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>\n'
+         '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>\n'
+         '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>\n'
+         '    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL"/>\n'
+         '    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>\n'
+         '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>\n'
+         '    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>\n'
+         # Уведомления и входящий звонок на весь экран.
+         '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n'
+         '    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>'),
         ('android:label="netlyro"', f'android:label="{NAME}"'),
         ('        <meta-data\n            android:name="flutterEmbedding"',
          '        <provider\n'
@@ -60,6 +79,22 @@ def android():
          '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
          '                android:resource="@xml/file_paths" />\n'
          '        </provider>\n'
+         '        <service\n'
+         '            android:name=".NetLyroService"\n'
+         '            android:exported="false"\n'
+         '            android:foregroundServiceType="specialUse|microphone|phoneCall">\n'
+         '            <property\n'
+         '                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"\n'
+         '                android:value="Постоянное соединение с собственным сервером пользователя: входящие '
+         'сообщения и звонки без сервисов Google" />\n'
+         '        </service>\n'
+         '        <receiver android:name=".CallActionReceiver" android:exported="false" />\n'
+         '        <receiver android:name=".BootReceiver" android:exported="true">\n'
+         '            <intent-filter>\n'
+         '                <action android:name="android.intent.action.BOOT_COMPLETED" />\n'
+         '                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />\n'
+         '            </intent-filter>\n'
+         '        </receiver>\n'
          '        <meta-data\n            android:name="flutterEmbedding"'),
     ])
 
@@ -89,6 +124,13 @@ def macos():
     for f in ("Release.entitlements", "DebugProfile.entitlements"):
         shutil.copy(PLAT / "macos" / f, runner / f)
     patch(runner / "Configs" / "AppInfo.xcconfig", [("PRODUCT_NAME = netlyro", f"PRODUCT_NAME = {NAME}")])
+    # Без описания macOS закрывает приложение при первом обращении к микрофону.
+    patch(runner / "Info.plist", [
+        ('<plist version="1.0">\n<dict>\n',
+         '<plist version="1.0">\n<dict>\n'
+         "\t<key>NSMicrophoneUsageDescription</key>\n"
+         "\t<string>Микрофон нужен для звонков. Звук идёт напрямую собеседнику и нигде не записывается.</string>\n"),
+    ])
 
 
 if __name__ == "__main__":

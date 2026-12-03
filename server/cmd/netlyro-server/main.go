@@ -12,15 +12,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/term"
 
 	"github.com/uproxe/NetLyro/server/internal/server"
 )
@@ -63,6 +67,8 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Ошибка:", err)
+		// Запущен двойным щелчком (Windows) — окно не должно закрыться раньше, чем ошибку прочитают.
+		pauseIfOwnConsole()
 		os.Exit(1)
 	}
 }
@@ -111,6 +117,18 @@ func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	data := dataFlag(fs)
 	_ = fs.Parse(args)
+	// Не настроен и запущен в консоли (например, двойным щелчком на Windows) — сначала мастер.
+	if _, err := server.LoadConfig(*data); errors.Is(err, os.ErrNotExist) && term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Print("Сервер ещё не настроен — запускаю мастер настройки.\n\n")
+		o := server.SetupOptions{AdminPassword: os.Getenv("NETLYRO_ADMIN_PASSWORD")}
+		if err := server.RunSetup(*data, os.Stdin, os.Stdout, o); err != nil {
+			return err
+		}
+		fmt.Println("\nЗапускаю сервер. Он работает, пока открыто это окно (Ctrl+C — остановить).")
+		if runtime.GOOS == "windows" {
+			fmt.Println("Чтобы сервер работал постоянно, установите его службой Windows — см. README.")
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return startServer(ctx, *data)

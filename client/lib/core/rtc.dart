@@ -25,6 +25,10 @@ class _Pc {
   _Pc(this.pc);
   final RTCPeerConnection pc;
   final Map<String, _Channel> channels = {};
+
+  /// Соединение звонка: микрофон (звук собеседника libwebrtc воспроизводит сам).
+  bool call = false;
+  MediaStream? mic;
 }
 
 String _candidateType(String? c) {
@@ -91,6 +95,12 @@ class RtcHost implements RtcCommands {
           await ch?.dc.close();
         case 'close':
           await _close(conn);
+        case 'create_call':
+          await _createCall(conn, (cmd['ice'] as List?) ?? const [], cmd['relay_only'] == true);
+        case 'set_muted':
+          for (final t in _pc(conn).mic?.getAudioTracks() ?? const <MediaStreamTrack>[]) {
+            t.enabled = cmd['muted'] != true;
+          }
       }
       if (op != 'send_binary') trace?.call('rtc ← $op готово');
       e.postJson({'t': 'rtc.reply', 'id': id, 'ok': ok ?? {}});
@@ -210,10 +220,51 @@ class RtcHost implements RtcCommands {
     return ch;
   }
 
+  /// Соединение звонка: то же, что обычное, плюс дорожка с микрофона (эхоподавление, шумоподавление и
+  /// автоусиление libwebrtc включены по умолчанию).
+  Future<void> _createCall(String conn, List ice, bool relayOnly) async {
+    await _create(conn, ice, relayOnly);
+    final p = _pc(conn);
+    p.call = true;
+    try {
+      final mic = await navigator.mediaDevices.getUserMedia({'audio': true, 'video': false});
+      p.mic = mic;
+      for (final t in mic.getAudioTracks()) {
+        await p.pc.addTrack(t, mic);
+      }
+    } catch (e) {
+      await _close(conn);
+      throw StateError('микрофон недоступен: $e');
+    }
+    p.pc.onTrack = (e) => trace?.call('звонок $conn: звук собеседника');
+  }
+
+  /// Счётчики звука звонков (для испытаний): получено и отправлено пакетов, энергия звука.
+  Future<Map<String, num>> audioStats() async {
+    final out = <String, num>{'rx_packets': 0, 'tx_packets': 0, 'rx_bytes': 0, 'rx_energy': 0};
+    for (final p in _pcs.values.where((p) => p.call)) {
+      for (final r in await p.pc.getStats()) {
+        final v = r.values;
+        if (v['kind'] != 'audio' && v['mediaType'] != 'audio') continue;
+        num n(String k) => (v[k] is num) ? v[k] as num : num.tryParse('${v[k] ?? 0}') ?? 0;
+        if (r.type == 'inbound-rtp') {
+          out['rx_packets'] = out['rx_packets']! + n('packetsReceived');
+          out['rx_bytes'] = out['rx_bytes']! + n('bytesReceived');
+          out['rx_energy'] = out['rx_energy']! + n('totalAudioEnergy');
+        } else if (r.type == 'outbound-rtp') {
+          out['tx_packets'] = out['tx_packets']! + n('packetsSent');
+        }
+      }
+    }
+    return out;
+  }
+
   Future<String> _offer(String conn) async {
     final p = _pc(conn);
-    final dc = await p.pc.createDataChannel('msg', _channelInit());
-    _adopt(conn, 'msg', dc);
+    if (!p.call) {
+      final dc = await p.pc.createDataChannel('msg', _channelInit());
+      _adopt(conn, 'msg', dc);
+    }
     final offer = await p.pc.createOffer({});
     await p.pc.setLocalDescription(offer);
     return offer.sdp ?? '';
@@ -264,6 +315,15 @@ class RtcHost implements RtcCommands {
         await ch.dc.close();
       } catch (_) {}
     }
+    // Микрофон выключается сразу, как только звонок закончился.
+    for (final t in p.mic?.getTracks() ?? const <MediaStreamTrack>[]) {
+      try {
+        await t.stop();
+      } catch (_) {}
+    }
+    try {
+      await p.mic?.dispose();
+    } catch (_) {}
     try {
       await p.pc.close();
       await p.pc.dispose();
