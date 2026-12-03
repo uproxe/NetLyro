@@ -3,8 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,6 +110,37 @@ func parallel(n, k int, f func(i int) error) error {
 	return first
 }
 
+// adminSetMaxUsers поднимает предел аккаунтов (по умолчанию 50) через панель — как это сделал бы администратор.
+func adminSetMaxUsers(max int) error {
+	jar, _ := cookiejar.New(nil)
+	ac := &http.Client{Jar: jar, Transport: httpc.Transport, Timeout: 30 * time.Second}
+	resp, err := ac.PostForm(*serverURL+"/admin/login", url.Values{"login": {*adminLogin}, "password": {*adminPass}})
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	resp, err = ac.Get(*serverURL + "/admin/settings")
+	if err != nil {
+		return err
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	m := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindSubmatch(body)
+	if m == nil {
+		return fmt.Errorf("панель: нет формы настроек (ответ %d)", resp.StatusCode)
+	}
+	resp, err = ac.PostForm(*serverURL+"/admin/settings", url.Values{"csrf": {string(m[1])}, "reg_mode": {"open"},
+		"max_users": {strconv.Itoa(max)}, "invite_ttl": {"24"}, "name": {"NetLyro"}})
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusSeeOther {
+		return fmt.Errorf("панель: сохранение настроек — %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // ---------- сценарий scale ----------
 
 func runScale(rep *report) error {
@@ -112,6 +148,11 @@ func runScale(rep *report) error {
 	n := *users
 	if n < 2 || n >= *maxConns {
 		return fmt.Errorf("пользователей должно быть от 2 до %d (предел сервера)", *maxConns-1)
+	}
+	if *adminLogin != "" {
+		if err := adminSetMaxUsers(min(n+20, 1000)); err != nil {
+			return fmt.Errorf("предел аккаунтов: %w", err)
+		}
 	}
 	tag := strconv.FormatInt(time.Now().Unix()%100000, 36)
 	us := make([]*user, n)

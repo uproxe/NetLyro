@@ -393,6 +393,7 @@ jobs:
           sudo sh -c "ulimit -n 65536; $NL/netlyro-loadtest -scenario scale -users 480 -max-conns 500 -watch 20 \
             -server https://127.0.0.1:8443 -pid-cmd 'systemctl show -p MainPID --value netlyro-scale' \
             -label 'Сервер у предела соединений' -restart-cmd 'systemctl kill -s TERM netlyro-scale' \
+            -admin admin -admin-pass '$NETLYRO_ADMIN_PASSWORD' \
             -phase 30 -out $NL/scale.json"
       - name: Журнал сервера
         if: always()
