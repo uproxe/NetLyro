@@ -6,6 +6,7 @@
 [![Криптоядро](https://github.com/uproxe/NetLyro/actions/workflows/core.yml/badge.svg?branch=main)](https://github.com/uproxe/NetLyro/actions/workflows/core.yml)
 [![Прямые соединения](https://github.com/uproxe/NetLyro/actions/workflows/p2p.yml/badge.svg?branch=main)](https://github.com/uproxe/NetLyro/actions/workflows/p2p.yml)
 [![Приложение](https://github.com/uproxe/NetLyro/actions/workflows/client.yml/badge.svg?branch=main)](https://github.com/uproxe/NetLyro/actions/workflows/client.yml)
+[![Скачать](https://img.shields.io/github/v/release/uproxe/NetLyro?label=%D1%81%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C)](https://github.com/uproxe/NetLyro/releases/latest)
 
 Лёгкий приватный мессенджер с аудиозвонками для небольшого круга людей — на своём сервере.
 
@@ -30,9 +31,9 @@
 | 7. Установщики | ✅ готово: сервер одной командой — `install.sh` для Debian/Ubuntu (служба systemd от отдельного пользователя с ограничениями, по выбору Coturn) и `install.ps1` для Windows Server (служба, брандмауэр, права на данные); обновление с сохранением данных и удаление. Приложение: установщик для Windows без прав администратора и пакет `.deb`. Всё проверено в CI на Ubuntu 24.04, чистом Debian 13 и Windows Server 2025 — [установка](docs/INSTALL.md) |
 | 8. Испытания | ✅ готово: сервер у предела — 480 пользователей и 500 соединений на 35 % ядра и 512 МБ, сигнализация до 576 пакетов/с с задержкой меньше миллисекунды, все снова в сети через 5 с после перезапуска; проверка настоящего сервера снаружи (TLS, панель, перебор паролей, большие и испорченные запросы, медленные клиенты) — 17 из 17; фаззинг сервера и ядра; приложение проверено вживую на Linux, Windows, macOS и Android 14 — [испытания](docs/TESTING.md) |
 
-Сборки приложений и сервера — в [выпусках](https://github.com/uproxe/NetLyro/releases) (предварительные, для
-проверки). Выпуск публикуется из уже собранных и проверенных файлов зелёных запусков, без пересборки
-([`release.yml`](.github/workflows/release.yml)).
+**Скачать:** [последняя версия](https://github.com/uproxe/NetLyro/releases/latest) — приложения для Windows,
+Linux, macOS и Android и сервер (файлы — внизу страницы, в разделе «Assets»). Выпуск публикуется из уже собранных
+и проверенных файлов зелёных запусков, без пересборки ([`release.yml`](.github/workflows/release.yml)).
 
 ## Документы
 
