@@ -320,8 +320,50 @@ jobs:
           cp -r $B "$RUNNER_TEMP/NetLyro"
           cp assets/icon.png "$RUNNER_TEMP/NetLyro/netlyro.png"
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/out/NetLyro-$VER-linux-x64.tar.gz" NetLyro
-          ls -la "$RUNNER_TEMP/out"
           ldd $B/lib/libnetlyro_ffi.so
+          # Пакет .deb (Debian 13+, Ubuntu 24.04+): программа в /opt/netlyro, ярлык в меню, значок. Зависимости —
+          # пакеты, из которых библиотеки, нужные файлам программы на этой системе.
+          D="$RUNNER_TEMP/deb"
+          mkdir -p "$D/DEBIAN" "$D/opt" "$D/usr/bin" "$D/usr/share/applications" "$D/usr/share/icons/hicolor/512x512/apps"
+          cp -r $B "$D/opt/netlyro"
+          ln -s /opt/netlyro/netlyro "$D/usr/bin/netlyro"
+          cp installer/netlyro.desktop "$D/usr/share/applications/io.github.uproxe.netlyro.desktop"
+          python3 -c "from PIL import Image; Image.open('assets/icon.png').convert('RGBA').resize((512, 512)).save('$D/usr/share/icons/hicolor/512x512/apps/netlyro.png')" 2>/dev/null ||
+            cp assets/icon.png "$D/usr/share/icons/hicolor/512x512/apps/netlyro.png"
+          LIBS=$(find $B -type f \( -name netlyro -o -name '*.so' \) -exec ldd {} \; 2>/dev/null | awk '/=> \//{print $3}' | sort -u)
+          DEPS=$(for l in $LIBS; do case "$l" in "$PWD"/*) ;; *) dpkg -S "$(readlink -f "$l")" 2>/dev/null || dpkg -S "$l" 2>/dev/null;; esac; done \
+            | cut -d: -f1 | sort -u | grep -v '^libc6$' | paste -sd, | sed 's/,/, /g')
+          SIZE=$(du -sk "$D/opt" | cut -f1)
+          cat > "$D/DEBIAN/control" <<CONTROL
+          Package: netlyro
+          Version: $VER
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: uproxe <uproge@icloud.com>
+          Installed-Size: $SIZE
+          Depends: libc6 (>= 2.39), $DEPS
+          Recommends: pipewire-pulse | pulseaudio, gnome-keyring | kwalletmanager
+          Homepage: https://github.com/uproxe/NetLyro
+          Description: NetLyro — приватный мессенджер со звонками
+           Сообщения, файлы до 1 ГБ и аудиозвонки напрямую между устройствами со сквозным
+           шифрованием. Сервер — свой (netlyro-server), на нём нет ни переписки, ни файлов.
+          CONTROL
+          sed -i 's/^          //' "$D/DEBIAN/control"
+          cat "$D/DEBIAN/control"
+          dpkg-deb --root-owner-group --build "$D" "$RUNNER_TEMP/out/netlyro_${VER}_amd64.deb"
+          ls -la "$RUNNER_TEMP/out"
+      - name: Пакет .deb ставится и удаляется (эта система и чистый Debian 13)
+        run: |
+          DEB=$(ls "$RUNNER_TEMP"/out/netlyro_*_amd64.deb)
+          sudo apt-get install -y -qq "$DEB" >/dev/null
+          dpkg -s netlyro | sed -n '1,3p'
+          test -x /opt/netlyro/netlyro && test -f /opt/netlyro/lib/libnetlyro_ffi.so && test -L /usr/bin/netlyro
+          desktop-file-validate /usr/share/applications/io.github.uproxe.netlyro.desktop 2>/dev/null || true
+          sudo apt-get remove -y -qq netlyro >/dev/null && ! test -e /opt/netlyro/netlyro
+          cp "$DEB" /tmp/netlyro.deb
+          docker run --rm -v /tmp/netlyro.deb:/netlyro.deb:ro debian:trixie bash -c \
+            'apt-get update -qq && apt-get install -y -qq /netlyro.deb >/dev/null && dpkg -s netlyro | head -2 && ldd /opt/netlyro/netlyro | grep -c "not found" | grep -qx 0 && echo "в чистом Debian 13 все библиотеки найдены"' 
       - uses: actions/upload-artifact@v6
         with:
           name: netlyro-linux
@@ -380,7 +422,26 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           cp -r $R "$RUNNER_TEMP/NetLyro"
           (cd "$RUNNER_TEMP" && 7z a -tzip -mx=9 "out/NetLyro-$VER-windows-x64.zip" NetLyro >/dev/null)
+          # Установщик (Inno Setup): для текущего пользователя, без прав администратора.
+          choco install innosetup --no-progress -y >/dev/null
+          NETLYRO_VERSION=$VER NETLYRO_SRC="$(cygpath -w "$RUNNER_TEMP/NetLyro")" NETLYRO_OUT="$(cygpath -w "$RUNNER_TEMP/out")" \
+            NETLYRO_ICON="$(cygpath -w "$PWD/windows/runner/resources/app_icon.ico")" \
+            "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" //Q installer/netlyro.iss
           ls -la "$RUNNER_TEMP/out"
+      - name: Установщик ставится и удаляется без вопросов
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem "$env:RUNNER_TEMP\out\NetLyro-*-setup.exe").FullName
+          Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', '/NORESTART' -Wait
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\NetLyro'
+          foreach ($f in 'netlyro.exe', 'netlyro_ffi.dll', 'libwebrtc.dll', 'vcruntime140.dll', 'unins000.exe') {
+            if (-not (Test-Path (Join-Path $app $f))) { throw "после установки нет $f" }
+          }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\NetLyro.lnk")) { throw "нет ярлыка в меню «Пуск»" }
+          Start-Process (Join-Path $app 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep -Seconds 2
+          if (Test-Path (Join-Path $app 'netlyro.exe')) { throw "удаление не убрало программу" }
+          "установка и удаление — без ошибок"
       - uses: actions/upload-artifact@v6
         with:
           name: netlyro-windows

@@ -77,9 +77,11 @@ jobs:
             -n netlyro-server-linux-amd64 -n netlyro-server-linux-arm64 -n netlyro-server-windows-amd64
           mkdir out
           find dl -type f -exec mv -t out {} +
+          # Установщики сервера — из того же коммита, что и сборки.
+          cp server/install/install.sh server/install/install.ps1 out/
           cd out
           for f in *; do
-            case "$f" in *"$VER"*) ;; *) echo "::error::$f — не версия $VER"; exit 1;; esac
+            case "$f" in *"$VER"*|install.sh|install.ps1) ;; *) echo "::error::$f — не версия $VER"; exit 1;; esac
           done
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS

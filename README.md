@@ -42,12 +42,28 @@
 | [Модель угроз](docs/THREAT_MODEL.md) | от чего защищает, что видит сервер, честные ограничения |
 | [Протокол](docs/PROTOCOL.md) | клиент — сервер (HTTP, WebSocket, ссылки, подписанный список устройств, пределы) и прямое соединение (сигнализация, каналы, передача файлов) |
 | [Замеры](docs/RESOURCES.md) | память и процессор сервера, Coturn и встроенный TURN на «слабом VPS», прямые соединения и передача 1 ГБ, несколько устройств |
+| [Установка](docs/INSTALL.md) | сервер на Linux и Windows Server, порты, обновление и удаление, приложения, если что-то не работает |
 | [Приложение](client/README.md) | что умеет, как собирается, честные оговорки |
+
+## Установка
+
+Подробно — в [docs/INSTALL.md](docs/INSTALL.md): сервер на Linux и Windows Server, порты, обновление, резервные
+копии, приложения для всех систем и что делать, если что-то не работает. Коротко:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/uproxe/NetLyro/main/server/install/install.sh
+sudo bash install.sh        # Debian/Ubuntu: служба, пользователь netlyro, мастер настройки
+```
+
+```powershell
+# Windows Server, PowerShell от имени администратора
+Invoke-WebRequest https://raw.githubusercontent.com/uproxe/NetLyro/main/server/install/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
 
 ## Сервер: запуск вручную
 
-Установщики для Debian и Windows Server появятся на этапе 7. Сейчас сервер можно запустить вручную.
-Готовые файлы программы для Linux (x86-64 и ARM64) и Windows — в
+Без установщика: файлы программы для Linux (x86-64 и ARM64) и Windows — в
 [выпусках](https://github.com/uproxe/NetLyro/releases) (после `chmod +x`).
 
 ```sh
@@ -59,7 +75,8 @@ sudo ./netlyro-server invite    # одноразовое приглашение 
 **Windows.** Запустите `netlyro-server-…-windows-amd64.exe` двойным щелчком или из PowerShell
 (`.\netlyro-server-…-windows-amd64.exe`): если сервер ещё не настроен, сначала откроется мастер, затем сервер
 работает, пока открыто окно. Порт HTTPS, если 443 занят, можно выбрать любой (например, 9443). Откройте порты в
-брандмауэре Windows; служба Windows с автозапуском и правилами брандмауэра — в установщике (этап 7).
+брандмауэре Windows. Служба Windows с автозапуском и правилами брандмауэра — через
+[`install.ps1`](docs/INSTALL.md#сервер-на-windows-server).
 
 Другие команды: `info` (адрес, отпечаток сертификата, порты), `check` (порты и DNS), `backup ФАЙЛ`
 (аккаунты, ключи, настройки — переписки на сервере нет), `admin-reset` (новый пароль администратора).
