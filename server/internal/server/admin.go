@@ -35,7 +35,11 @@ var adminTpl = template.Must(template.New("").Funcs(template.FuncMap{
 }).ParseFS(webFS, "web/*.html"))
 
 const (
-	adminCookie     = "__Host-netlyro_admin"
+	adminCookie = "__Host-netlyro_admin"
+	// loginCookie — токен формы входа (double-submit): то же значение в cookie и в скрытом поле. Чужой сайт не
+	// может ни прочитать cookie, ни отправить её (SameSite=Strict), поэтому подделать вход не выйдет, даже если
+	// браузер или VPN скрывают, откуда отправлена форма.
+	loginCookie     = "__Host-netlyro_login"
 	adminSessionTTL = 12 * time.Hour
 )
 
@@ -170,11 +174,12 @@ func (s *Server) admin(h adminHandler) http.HandlerFunc {
 }
 
 // sameOrigin — дополнительная защита от CSRF: если браузер прислал Origin или Referer, он должен быть нашим.
-// sameOrigin — запрос пришёл со страницы этого же сервера (защита форм панели от подделки с чужих сайтов).
-// «Origin: null» (так браузер скрывает источник) — не наш.
+// sameOrigin — запрос не пришёл явно с чужого сайта (дополнительная защита форм панели). «Origin: null»
+// браузер присылает, когда скрывает источник (политика Referrer-Policy, настройки приватности, расширения),
+// — по нему ничего не понять, и тогда защищают токен формы и cookie с SameSite=Strict.
 func sameOrigin(r *http.Request) bool {
 	for _, hdr := range []string{"Origin", "Referer"} {
-		if v := r.Header.Get(hdr); v != "" {
+		if v := r.Header.Get(hdr); v != "" && v != "null" {
 			u, err := url.Parse(v)
 			return err == nil && strings.EqualFold(u.Host, r.Host)
 		}
@@ -219,7 +224,24 @@ func (s *Server) adminLoginPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Доступ к панели с этого адреса запрещён", http.StatusForbidden)
 		return
 	}
-	s.render(w, "login", &page{Title: "Вход", Server: s.ServerName()})
+	s.renderLogin(w, &page{Title: "Вход", Server: s.ServerName()}, http.StatusOK)
+}
+
+// renderLogin — страница входа с новым токеном формы (заголовки — до кода ответа).
+func (s *Server) renderLogin(w http.ResponseWriter, p *page, status int) {
+	p.CSRF = RandomID(24)
+	http.SetCookie(w, &http.Cookie{Name: loginCookie, Value: p.CSRF, Path: "/", Secure: true, HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, MaxAge: 3600})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	s.render(w, "login", p)
+}
+
+// loginTokenOK — токен из формы совпадает с cookie страницы входа.
+func loginTokenOK(r *http.Request) bool {
+	ck, err := r.Cookie(loginCookie)
+	form := r.PostFormValue("csrf")
+	return err == nil && len(form) >= 20 && subtle.ConstantTimeCompare([]byte(ck.Value), []byte(form)) == 1
 }
 
 func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
@@ -232,14 +254,21 @@ func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
 	p := &page{Title: "Вход", Server: s.ServerName()}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 	if err := r.ParseForm(); err != nil || !sameOrigin(r) {
-		http.Error(w, "Неверный запрос", http.StatusBadRequest)
+		s.log.Info("вход в панель: запрос с чужого сайта отвергнут", "ip", ip, "origin", r.Header.Get("Origin"))
+		http.Error(w, "Неверный запрос: форма отправлена не со страницы панели", http.StatusBadRequest)
+		return
+	}
+	if !loginTokenOK(r) {
+		// страница входа открыта давно, cookie удалены или форма отправлена не с этой страницы
+		s.log.Info("вход в панель: форма без действующего токена", "ip", ip)
+		p.Error = "Страница входа устарела — введите логин и пароль ещё раз."
+		s.renderLogin(w, p, http.StatusBadRequest)
 		return
 	}
 	login := strings.TrimSpace(r.PostFormValue("login"))
 	if !s.limAdmin.Allow(ip) || s.lockAdmin.Locked(ip) || s.lockAdmin.Locked("a:"+login) {
-		w.WriteHeader(http.StatusTooManyRequests)
 		p.Error = "Слишком много попыток. Подождите 15 минут."
-		s.render(w, "login", p)
+		s.renderLogin(w, p, http.StatusTooManyRequests)
 		return
 	}
 	a, err := s.store.AdminByLogin(login)
@@ -255,9 +284,8 @@ func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
 		s.lockAdmin.Fail(ip)
 		s.lockAdmin.Fail("a:" + login)
 		s.log.Info("неудачный вход в панель", "ip", ip)
-		w.WriteHeader(http.StatusUnauthorized)
 		p.Error = "Неверный логин, пароль или код."
-		s.render(w, "login", p)
+		s.renderLogin(w, p, http.StatusUnauthorized)
 		return
 	}
 	s.lockAdmin.Success(ip)

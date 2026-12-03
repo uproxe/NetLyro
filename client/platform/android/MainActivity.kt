@@ -269,9 +269,15 @@ object Platform {
             "full_screen" -> if (Build.VERSION.SDK_INT >= 34) {
                 Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)
             } else {
-                return
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)
             }
-            "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)
+            // Разрешение уже есть — открыть список «Оптимизация батареи»: там его можно вернуть (само приложение
+            // снять исключение не может).
+            "battery" -> if (batteryOk(ctx)) {
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            } else {
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)
+            }
             else -> return
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

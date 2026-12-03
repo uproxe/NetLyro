@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import 'audio.dart';
 import 'bridge.dart';
 
 /// Пауза отправки, пока в канале больше 1 МиБ, — до 256 КиБ.
@@ -220,14 +221,15 @@ class RtcHost implements RtcCommands {
     return ch;
   }
 
-  /// Соединение звонка: то же, что обычное, плюс дорожка с микрофона (эхоподавление, шумоподавление и
-  /// автоусиление libwebrtc включены по умолчанию).
+  /// Соединение звонка: то же, что обычное, плюс дорожка с выбранного микрофона (эхоподавление,
+  /// шумоподавление и автоусиление libwebrtc включены по умолчанию).
   Future<void> _createCall(String conn, List ice, bool relayOnly) async {
     await _create(conn, ice, relayOnly);
     final p = _pc(conn);
     p.call = true;
     try {
-      final mic = await navigator.mediaDevices.getUserMedia({'audio': true, 'video': false});
+      await applyAudioInput();
+      final mic = await navigator.mediaDevices.getUserMedia(micConstraints());
       p.mic = mic;
       for (final t in mic.getAudioTracks()) {
         await p.pc.addTrack(t, mic);
@@ -236,7 +238,10 @@ class RtcHost implements RtcCommands {
       await _close(conn);
       throw StateError('микрофон недоступен: $e');
     }
-    p.pc.onTrack = (e) => trace?.call('звонок $conn: звук собеседника');
+    p.pc.onTrack = (e) {
+      trace?.call('звонок $conn: звук собеседника');
+      applyAudioOutput();
+    };
   }
 
   /// Счётчики звука звонков (для испытаний): получено и отправлено пакетов, энергия звука.

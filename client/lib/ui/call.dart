@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../core/bridge.dart';
 import '../core/calls.dart';
+import 'audio_devices.dart';
 import 'common.dart';
 
 class CallOverlay extends StatelessWidget {
@@ -160,6 +161,12 @@ class _CallViewState extends State<_CallView> {
                         fg: Calls.I.speaker ? Colors.black : Colors.white,
                         onTap: () => _do(() => Calls.I.setSpeaker(!Calls.I.speaker)),
                       ),
+                    _RoundButton(
+                      icon: Icons.headset_mic_outlined,
+                      label: 'Устройства',
+                      color: const Color(0xFF334155),
+                      onTap: () => showAudioDevices(context, live: true),
+                    ),
                   ]),
                 const SizedBox(height: 32),
               ]),

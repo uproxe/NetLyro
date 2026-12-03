@@ -185,8 +185,18 @@ def admin_form(path, fields, cookie=None, origin=None):
     return https("POST", path, urllib.parse.urlencode(fields), h)
 
 
-def admin_login(password):
-    return admin_form("/admin/login", {"login": args.admin, "password": password})
+def login_page():
+    """Страница входа как в браузере: cookie формы и токен из скрытого поля."""
+    r, body = https("GET", "/admin/login")
+    ck = (r.getheader("Set-Cookie") or "").split(";", 1)[0]
+    m = re.search(r'name="csrf" value="([^"]+)"', body)
+    assert ck and m, "нет токена формы входа"
+    return ck, m.group(1)
+
+
+def admin_login(password, origin=None):
+    ck, tok = login_page()
+    return admin_form("/admin/login", {"login": args.admin, "password": password, "csrf": tok}, ck, origin)
 
 
 @check("Панель без входа недоступна, формы без сеанса не работают")
@@ -199,8 +209,13 @@ def _():
     return "перенаправление на вход"
 
 
-@check("Вход в панель как из браузера: cookie Secure, HttpOnly, SameSite=Strict; CSRF-токен и Origin в формах")
+@check("Вход в панель как из браузера (и когда браузер скрывает источник): токен формы, cookie Secure, HttpOnly, SameSite=Strict")
 def _():
+    # вход без токена формы (подделка с чужого сайта) — отказ; с «Origin: null» (браузер скрыл источник) — вход
+    r, _ = admin_form("/admin/login", {"login": args.admin, "password": args.admin_pass}, origin="null")
+    assert r.status == 400, f"вход без токена формы: {r.status}"
+    r, _ = admin_login(args.admin_pass, origin="null")
+    assert r.status == 303, f"вход с Origin null: {r.status}"
     r, _ = admin_login(args.admin_pass)
     assert r.status == 303, r.status
     ck = r.getheader("Set-Cookie") or ""
@@ -218,8 +233,6 @@ def _():
     assert r.status == 403, f"без CSRF: {r.status}"
     r, _ = admin_form("/admin/invites", {"hours": "2", "csrf": m.group(1)}, cookie, "https://evil.example")
     assert r.status == 403, f"чужой Origin: {r.status}"
-    r, _ = admin_form("/admin/invites", {"hours": "2", "csrf": m.group(1)}, cookie, "null")
-    assert r.status == 403, f"Origin null: {r.status}"
     admin_form("/admin/logout", {"csrf": m.group(1)}, cookie)
     r, _ = https("GET", "/admin/", headers={"Cookie": cookie})
     assert r.status in (302, 303), f"сеанс жив после выхода: {r.status}"

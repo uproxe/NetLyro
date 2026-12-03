@@ -12,7 +12,7 @@
 
 {{define "login"}}{{template "head" .}}
 <div class="login card"><img src="/admin/static/icon.svg" alt="" width="64" height="64"><h1>{{.Server}}</h1><p class="muted">Панель администратора</p>
-<form method="post" action="/admin/login" autocomplete="off">
+<form method="post" action="/admin/login" autocomplete="off"><input type="hidden" name="csrf" value="{{.CSRF}}">
 <label>Логин<input name="login" required maxlength="64" autofocus></label>
 <label>Пароль<input name="password" type="password" required maxlength="256"></label>
 <label>Код из приложения <span class="muted">(если включён двухфакторный вход)</span><input name="code" inputmode="numeric" maxlength="6" pattern="[0-9]*"></label>

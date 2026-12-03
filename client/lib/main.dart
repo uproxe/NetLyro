@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'core/audio.dart';
 import 'core/bridge.dart';
 import 'core/calls.dart';
 import 'core/platform.dart';
@@ -74,6 +75,7 @@ class _StartGateState extends State<StartGate> {
         return;
       }
       setState(() => phase = _Phase.loading);
+      await initWebRtc(data); // настройки звука — до первого соединения
       Engine.I.rtc ??= RtcHost(Engine.I);
       if (Platform.isAndroid) {
         await _start({'type': 'provided', 'value': await androidDbKey()});

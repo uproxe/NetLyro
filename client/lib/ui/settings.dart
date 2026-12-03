@@ -6,8 +6,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../core/audio.dart';
 import '../core/bridge.dart';
 import '../core/platform.dart';
+import 'audio_devices.dart';
 import 'common.dart';
 import 'home.dart';
 
@@ -117,7 +119,8 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
         title: Text(title),
         subtitle: Text(good ? ok : bad),
         trailing: good ? const Icon(Icons.check, color: brandAccent) : const Icon(Icons.chevron_right),
-        onTap: good ? null : () => _fix(key),
+        // и когда всё разрешено: изменить (в том числе вернуть ограничение) можно только в настройках системы
+        onTap: () => _fix(key),
       );
     }
 
@@ -127,11 +130,43 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
           'Выключены — входящие сообщения и звонки не будут видны. Нажмите, чтобы разрешить'),
       row('full_screen', Icons.phone_in_talk_outlined, 'Звонок на заблокированном экране', 'Разрешён',
           'Не разрешён — входящий звонок будет только уведомлением. Нажмите, чтобы разрешить'),
-      row('battery', Icons.battery_saver_outlined, 'Работа в фоне', 'Без ограничений экономии заряда',
+      row('battery', Icons.battery_saver_outlined, 'Работа в фоне',
+          'Без ограничений экономии заряда. Вернуть ограничение — в списке «Оптимизация батареи» системы',
           'Система может остановить приложение — сообщения и звонки придут только после его открытия. '
               'Нажмите, чтобы снять ограничение'),
     ];
   }
+
+  /// Звук звонков: устройства и (на Android) чем подавлять эхо.
+  List<Widget> _audioSection() => [
+        const SectionTitle('Звук звонков'),
+        ListTile(
+          leading: const Icon(Icons.headset_mic_outlined),
+          title: const Text('Микрофон и вывод звука'),
+          subtitle: Text(AudioPrefs.input.isEmpty && AudioPrefs.output.isEmpty ? 'Как в системе' : 'Выбраны вручную'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () async {
+            await showAudioDevices(context);
+            if (mounted) setState(() {});
+          },
+        ),
+        if (Platform.isAndroid)
+          SwitchListTile(
+            secondary: const Icon(Icons.graphic_eq),
+            title: const Text('Эхо- и шумоподавление телефона'),
+            subtitle: Text(
+              '${AudioPrefs.androidHardware ? 'Встроенное в телефон.' : 'libwebrtc — одинаковое на всех телефонах.'} '
+              'Если собеседник слышит себя, попробуйте другое.'
+              '${AudioPrefs.androidHardware != AudioPrefs.androidHardwareActive ? ' Вступит в силу после перезапуска приложения.' : ''}',
+            ),
+            value: AudioPrefs.androidHardware,
+            onChanged: (v) async {
+              AudioPrefs.androidHardware = v;
+              await AudioPrefs.save();
+              if (mounted) setState(() {});
+            },
+          ),
+      ];
 
   Future<void> _load() async {
     try {
@@ -224,6 +259,7 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
               ),
             ),
             if (Platform.isAndroid) ..._androidSection(),
+            ..._audioSection(),
             const SectionTitle('Файлы'),
             ListTile(
               leading: const Icon(Icons.folder_outlined),
