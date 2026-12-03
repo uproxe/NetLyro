@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../core/bridge.dart';
 import 'chat.dart';
 import 'common.dart';
+import 'scan.dart';
 
 /// Добавить собеседника по логину или по его личной ссылке (с ней он сразу считается проверенным).
 Future<void> addContactDialog(BuildContext context) async {
@@ -21,9 +22,10 @@ Future<void> addContactDialog(BuildContext context) async {
           decoration: InputDecoration(
             labelText: 'Логин или личная ссылка',
             hintText: 'anna или netlyro://contact?…',
-            suffixIcon: IconButton(
-              icon: const Icon(Icons.content_paste),
-              onPressed: () async {
+            suffixIcon: ScanOrPaste(
+              hint: 'Наведите камеру на QR-код личной ссылки собеседника',
+              onText: (t) => Navigator.pop(ctx, t),
+              onPaste: () async {
                 final d = await Clipboard.getData('text/plain');
                 if (d?.text != null) c.text = d!.text!.trim();
               },

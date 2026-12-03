@@ -896,8 +896,12 @@ func (a *adminClient) get(path string) (int, string) {
 }
 
 func (a *adminClient) post(path string, form url.Values) (int, string) {
-	if a.policy == "" {
-		a.get("/admin/login") // форма всегда отправляется со страницы панели
+	if a.policy == "" || (path == "/admin/login" && form.Get("csrf") == "") {
+		// форма всегда отправляется со страницы панели; у формы входа — свой токен
+		_, body := a.get("/admin/login")
+		if path == "/admin/login" && form.Get("csrf") == "" {
+			form.Set("csrf", csrfFrom(a.e.t, body))
+		}
 	}
 	origin := a.e.ts.URL
 	if a.policy == "no-referrer" {
@@ -915,13 +919,83 @@ func (a *adminClient) post(path string, form url.Values) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
-func csrfFrom(t *testing.T, html string) string {
+func csrfFrom(t testing.TB, html string) string {
 	i := strings.Index(html, `name="csrf" value="`)
 	if i < 0 {
 		t.Fatal("на странице нет CSRF-токена")
 	}
 	rest := html[i+len(`name="csrf" value="`):]
 	return rest[:strings.Index(rest, `"`)]
+}
+
+// Вход в панель не зависит от того, сообщает ли браузер, откуда отправлена форма: защищает токен формы.
+func TestAdminLoginFormToken(t *testing.T) {
+	e := newEnv(t, RegInvite)
+	h, _ := HashPassword("пароль-администратора")
+	_ = e.s.store.CreateAdmin("admin", h)
+	good := url.Values{"login": {"admin"}, "password": {"пароль-администратора"}}
+	fetchSite := ""
+	send := func(a *adminClient, origin string, form url.Values) int {
+		req, _ := http.NewRequest(http.MethodPost, e.ts.URL+"/admin/login", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if fetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", fetchSite)
+		}
+		resp, err := a.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	withToken := func(a *adminClient) url.Values {
+		_, body := a.get("/admin/login")
+		f := url.Values{"csrf": {csrfFrom(t, body)}}
+		for k, v := range good {
+			f[k] = v
+		}
+		return f
+	}
+	// браузер скрыл источник («Origin: null») или не прислал его — вход по токену работает
+	for _, origin := range []string{"null", ""} {
+		a := e.adminClient()
+		if st := send(a, origin, withToken(a)); st != http.StatusSeeOther {
+			t.Fatalf("вход с Origin %q: %d", origin, st)
+		}
+	}
+	// без токена (подделка с чужого сайта: cookie страницы входа туда не попадает) — отказ, попытка не считается
+	a := e.adminClient()
+	if st := send(a, "null", good); st != http.StatusBadRequest {
+		t.Fatalf("вход без токена: %d", st)
+	}
+	f := withToken(a)
+	f.Set("csrf", strings.Repeat("x", 32))
+	if st := send(a, "", f); st != http.StatusBadRequest {
+		t.Fatalf("чужой токен: %d", st)
+	}
+	// явно чужой сайт — отказ даже с токеном
+	if st := send(a, "https://evil.example", withToken(a)); st != http.StatusBadRequest {
+		t.Fatalf("чужой Origin: %d", st)
+	}
+	// сразу после отказов правильный вход проходит — они не считались неудачными попытками
+	if st := send(a, e.ts.URL, withToken(a)); st != http.StatusSeeOther {
+		t.Fatalf("вход после отказов: %d", st)
+	}
+	// как браузер с жёсткой приватностью (так было у NetLoom): Origin null, но Sec-Fetch-Site: same-origin
+	fetchSite = "same-origin"
+	c := e.adminClient()
+	if st := send(c, "null", withToken(c)); st != http.StatusSeeOther {
+		t.Fatalf("Origin null, Sec-Fetch-Site same-origin: %d", st)
+	}
+	// браузер сообщил, что запрос с другого сайта, — отказ даже с токеном
+	fetchSite = "cross-site"
+	b := e.adminClient()
+	if st := send(b, "null", withToken(b)); st != http.StatusBadRequest {
+		t.Fatalf("Sec-Fetch-Site cross-site: %d", st)
+	}
 }
 
 func TestAdminPanel(t *testing.T) {

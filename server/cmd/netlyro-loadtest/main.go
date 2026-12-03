@@ -26,7 +26,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"os/exec"
@@ -657,11 +656,10 @@ func runSignal(rep *report) error {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				jar, _ := cookiejar.New(nil)
-				ac := &http.Client{Jar: jar, Transport: httpc.Transport, Timeout: 10 * time.Second}
-				resp, err := ac.PostForm(*serverURL+"/admin/login", url.Values{"login": {*adminLogin}, "password": {*adminPass}})
-				if err == nil {
-					resp.Body.Close()
+				ac, err := adminSession(10 * time.Second)
+				if err != nil {
+					adminFail.Add(1)
+					return
 				}
 				t := time.NewTicker(2 * time.Second)
 				defer t.Stop()

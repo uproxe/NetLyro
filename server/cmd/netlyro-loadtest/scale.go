@@ -110,22 +110,44 @@ func parallel(n, k int, f func(i int) error) error {
 	return first
 }
 
+var csrfRe = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+
+// adminSession — вход в панель как из браузера: страница входа (cookie и токен формы), затем форма.
+func adminSession(timeout time.Duration) (*http.Client, error) {
+	jar, _ := cookiejar.New(nil)
+	ac := &http.Client{Jar: jar, Transport: httpc.Transport, Timeout: timeout}
+	resp, err := ac.Get(*serverURL + "/admin/login")
+	if err != nil {
+		return nil, err
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	m := csrfRe.FindSubmatch(body)
+	if m == nil {
+		return nil, fmt.Errorf("панель: нет формы входа (ответ %d)", resp.StatusCode)
+	}
+	resp, err = ac.PostForm(*serverURL+"/admin/login", url.Values{"login": {*adminLogin}, "password": {*adminPass},
+		"csrf": {string(m[1])}})
+	if err != nil {
+		return nil, err
+	}
+	resp.Body.Close()
+	return ac, nil
+}
+
 // adminSetMaxUsers поднимает предел аккаунтов (по умолчанию 50) через панель — как это сделал бы администратор.
 func adminSetMaxUsers(max int) error {
-	jar, _ := cookiejar.New(nil)
-	ac := &http.Client{Jar: jar, Transport: httpc.Transport, Timeout: 30 * time.Second}
-	resp, err := ac.PostForm(*serverURL+"/admin/login", url.Values{"login": {*adminLogin}, "password": {*adminPass}})
+	ac, err := adminSession(30 * time.Second)
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
-	resp, err = ac.Get(*serverURL + "/admin/settings")
+	resp, err := ac.Get(*serverURL + "/admin/settings")
 	if err != nil {
 		return err
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	m := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindSubmatch(body)
+	m := csrfRe.FindSubmatch(body)
 	if m == nil {
 		return fmt.Errorf("панель: нет формы настроек (ответ %d)", resp.StatusCode)
 	}

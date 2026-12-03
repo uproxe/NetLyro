@@ -461,6 +461,17 @@ jobs:
           }
           retry flutter build apk --release --split-per-abi
           retry flutter build apk --release
+      - name: Разрешения в APK
+        working-directory: client
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump permissions build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | tee "$RUNNER_TEMP/perm.txt"
+          grep -q "android.permission.CAMERA" "$RUNNER_TEMP/perm.txt" || { echo "::error::нет разрешения на камеру"; exit 1; }
+          # READ_EXTERNAL_STORAGE — выбор файла для отправки на старых Android (file_picker); запись на карту,
+          # фото и видео целиком, место и контакты приложению не нужны
+          if grep -E "WRITE_EXTERNAL_STORAGE|READ_MEDIA_|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|READ_CONTACTS|READ_PHONE_STATE" "$RUNNER_TEMP/perm.txt"; then
+            echo "::error::лишние разрешения в APK"; exit 1
+          fi
       - name: Подпись
         working-directory: client
         env:
