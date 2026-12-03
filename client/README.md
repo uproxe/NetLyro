@@ -30,7 +30,7 @@
 - **Защита базы:** ключ базы хранит система — DPAPI (Windows), Keychain (macOS), Android Keystore,
   Secret Service (Linux). Где хранилища нет, приложение просит пароль базы.
 
-Пока нет: видеозвонков (не планируются), установщиков (этап 7), сканирования QR-кода камерой (код вводится
+Пока нет: видеозвонков (не планируются), сканирования QR-кода камерой (код вводится
 или вставляется), уведомлений о сообщениях на компьютере (звонок слышно и видно в окне приложения).
 
 ## Сборка
@@ -43,7 +43,8 @@
 | Система | Что получается |
 |---|---|
 | Android 8.0+ | `NetLyro-…-android-arm64-v8a.apk` (большинство телефонов), `…-armeabi-v7a.apk` (старые), `…-x86_64.apk` (эмуляторы, Chromebook), `…-universal.apk` (все сразу) |
-| Windows 10/11 x64 | `NetLyro-…-windows-x64.zip` — распаковать и запустить `netlyro.exe` |
+| Windows 10/11 x64 | `NetLyro-…-windows-x64-setup.exe` — установщик [Inno Setup](installer/netlyro.iss) для текущего пользователя, без прав администратора; `…-windows-x64.zip` — без установки |
+| Debian 13+, Ubuntu 24.04+ | `netlyro_…_amd64.deb` — программа в `/opt/netlyro`, ярлык в меню; зависимости — прямые библиотеки программы (`dpkg-shlibdeps`) |
 | Linux x64 | `NetLyro-…-linux-x64.tar.gz` — распаковать и запустить `NetLyro/netlyro` |
 | macOS 10.15+ (Apple Silicon и Intel) | `NetLyro-…-macos.dmg` |
 
