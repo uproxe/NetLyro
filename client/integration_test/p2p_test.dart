@@ -3,7 +3,8 @@
 //
 // Параметры — через --dart-define: SERVER, FP, READY (файл-сигнал «bob готов»), EXPECT_SHA (SHA-256
 // файла, который пришлёт собеседник), RESULT (куда записать итог), NETLYRO_FFI (путь к библиотеке),
-// CALL=false — без звонка (на машинах сборки Windows и macOS нет звуковых устройств).
+// CALL=false — без звонка (на машинах сборки Windows и macOS нет звуковых устройств). Путь без «/» в начале —
+// внутри временной папки приложения (на Android файлы забираются через `adb shell run-as`).
 
 import 'dart:async';
 import 'dart:convert';
@@ -23,11 +24,16 @@ const resultFile = String.fromEnvironment('RESULT');
 const stepsFile = String.fromEnvironment('STEPS');
 const withCall = bool.fromEnvironment('CALL', defaultValue: true);
 
+/// Путь файла обмена с машиной сборки: относительный — внутри временной папки приложения.
+File hostFile(String p) => File(p.startsWith('/') || p.contains(':') ? p : '${Directory.systemTemp.path}/$p');
+
 /// Ход испытания — в файл (вывод приложения при `flutter test -d linux` не всегда виден).
 void step(String s) {
   final line = '${DateTime.now().toIso8601String()} $s\n';
   stderr.write(line);
-  if (stepsFile.isNotEmpty) File(stepsFile).writeAsStringSync(line, mode: FileMode.append, flush: true);
+  // на Android stderr приложения не виден — ход испытания идёт в журнал flutter test через print
+  if (Platform.isAndroid) print('NETLYRO-STEP $s'); // ignore: avoid_print
+  if (stepsFile.isNotEmpty) hostFile(stepsFile).writeAsStringSync(line, mode: FileMode.append, flush: true);
 }
 
 Future<T> waitFor<T>(String what, Future<T?> Function() f, {Duration limit = const Duration(seconds: 240)}) async {
@@ -96,7 +102,7 @@ void main() {
     step('регистрация bob');
     await e.req('account.create', {'server': server, 'fp': fp, 'login': 'bob', 'password': 'пароль-испытания'});
     await waitFor('связь с сервером', () async => (await e.reqMap('state'))['connected'] == true ? true : null);
-    await File(readyFile).writeAsString('ok');
+    await hostFile(readyFile).writeAsString('ok');
     step('связь есть, bob готов');
 
     await waitFor('контакт alice', () async {
@@ -158,7 +164,8 @@ void main() {
       'connections': conns,
     };
     if (withCall) result['call'] = await callAlice(e);
-    await File(resultFile).writeAsString(const JsonEncoder.withIndent('  ').convert(result));
+    await hostFile(resultFile).writeAsString(const JsonEncoder.withIndent('  ').convert(result));
+    print('NETLYRO-RESULT ${jsonEncode(result)}'); // ignore: avoid_print
     // Даём собеседнику получить последние подтверждения.
     await Future<void>.delayed(const Duration(seconds: 4));
     await sub.cancel();
