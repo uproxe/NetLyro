@@ -356,3 +356,73 @@ jobs:
             /tmp/nl/*.json
             /tmp/nl/*.log
           retention-days: 30
+
+  scale:
+    name: Нагрузка у предела — 480 пользователей (512 МБ, 35% ядра)
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      NETLYRO_ADMIN_PASSWORD: очень-длинный-пароль-администратора
+      NL: /tmp/nl
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: false
+      - name: Сборка сервера и нагрузочного инструмента
+        run: |
+          [ -f go.sum ] || { go get modernc.org/sqlite@latest; go mod tidy; }
+          mkdir -p $NL
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/uproxe/NetLyro/server/internal/server.Version=$(tr -d ' \r\n' < ../VERSION)" -o $NL/netlyro-server ./cmd/netlyro-server
+          go build -o $NL/netlyro-loadtest ./cmd/netlyro-loadtest
+          nproc; grep -m1 'model name' /proc/cpuinfo; free -m
+      - name: Сервер как после установщика (GOMEMLIMIT=96MiB) в пределах слабого VPS
+        run: |
+          sudo -E $NL/netlyro-server setup -data $NL/s -yes -host 127.0.0.1 -listen 127.0.0.1:8443 -tls self \
+            -registration open -admin admin -turn builtin -turn-public-ip 127.0.0.1
+          sudo systemd-run --unit=netlyro-scale -p CPUQuota=35% -p MemoryMax=512M -p Restart=always -p RestartSec=1 \
+            -p LimitNOFILE=65536 -E GOMEMLIMIT=96MiB $NL/netlyro-server -data $NL/s
+          sleep 3
+          systemctl is-active netlyro-scale
+      - name: Замер — 480 пользователей, предел 500 соединений, сигнализация, перезапуск
+        run: |
+          ulimit -n 65536
+          sudo sh -c "ulimit -n 65536; $NL/netlyro-loadtest -scenario scale -users 480 -max-conns 500 -watch 20 \
+            -server https://127.0.0.1:8443 -pid-cmd 'systemctl show -p MainPID --value netlyro-scale' \
+            -label 'Сервер у предела соединений' -restart-cmd 'systemctl kill -s TERM netlyro-scale' \
+            -phase 30 -out $NL/scale.json"
+      - name: Журнал сервера
+        if: always()
+        run: |
+          sudo journalctl -u netlyro-scale --no-pager > $NL/scale-server.log || true
+          grep -c . $NL/scale-server.log || true
+          tail -20 $NL/scale-server.log || true
+          if grep -F "$NETLYRO_ADMIN_PASSWORD" $NL/scale-server.log; then echo "::error::Пароль в журнале"; exit 1; fi
+      - name: Итоги
+        if: always()
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os
+          p = os.path.join(os.environ["NL"], "scale.json")
+          if not os.path.exists(p):
+              print("нет данных"); raise SystemExit
+          r = json.load(open(p))
+          print(f"## {r['label']}: 512 МБ памяти, 35% одного ядра раннера\n")
+          print("| Фаза | сек | CPU ср, % | CPU макс, % | RSS ср, МБ | RSS макс, МБ | запись на диск, КБ | прочее |")
+          print("|---|---|---|---|---|---|---|---|")
+          for ph in r["phases"]:
+              extra = ", ".join(f"{k}={v}" for k, v in sorted((ph.get("extra") or {}).items()))
+              print(f"| {ph['name']} | {ph['seconds']:.0f} | {ph['cpu_avg_pct']:.1f} | {ph['cpu_max_pct']:.1f} | {ph['rss_avg_mb']:.1f} | {ph['rss_max_mb']:.1f} | {ph['disk_write_kb']:.0f} | {extra} |")
+          PY
+          echo "RESULTS-JSON-BEGIN"; cat $NL/scale.json 2>/dev/null; echo "RESULTS-JSON-END"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nagruzka-u-predela
+          path: |
+            /tmp/nl/scale.json
+            /tmp/nl/scale-server.log
+          retention-days: 30
