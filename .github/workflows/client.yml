@@ -212,9 +212,16 @@ jobs:
         run: |
           flutter pub get
           dart run flutter_launcher_icons -f tool/icons-android.yaml
-          # Повтор при сбое скачивания зависимостей Gradle.
-          flutter build apk --release --split-per-abi || { sleep 60; flutter build apk --release --split-per-abi; }
-          flutter build apk --release
+          # Maven Central иногда отвечает машинам сборки GitHub «429 Too Many Requests» — до 4 попыток с паузой.
+          retry() {
+            for n in 1 2 3 4; do
+              "$@" && return 0
+              [ $n = 4 ] && return 1
+              echo "::warning::попытка $n не удалась, повтор через $((n * 60)) с"; sleep $((n * 60))
+            done
+          }
+          retry flutter build apk --release --split-per-abi
+          retry flutter build apk --release
       - name: Подпись
         working-directory: client
         env:
