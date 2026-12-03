@@ -130,10 +130,11 @@ func startBuiltinTURN(cfg Config, log *slog.Logger) (*builtinTURN, error) {
 	b := &builtinTURN{allocs: map[string]int{}}
 	allowPrivate := cfg.TURN.AllowPrivatePeers
 	perm := func(_ net.Addr, peer net.IP) bool { return peerAllowed(peer, allowPrivate) }
+	minPort := uint16(cfg.TURN.RelayMinPort) // #nosec G115 -- порты проверены в Config.Validate: 1024–65535
+	maxPort := uint16(cfg.TURN.RelayMaxPort) // #nosec G115 -- то же
 	gen := func() bufferedRelay {
 		return bufferedRelay{&turn.RelayAddressGeneratorPortRange{
-			RelayAddress: rip, Address: "0.0.0.0",
-			MinPort: uint16(cfg.TURN.RelayMinPort), MaxPort: uint16(cfg.TURN.RelayMaxPort),
+			RelayAddress: rip, Address: "0.0.0.0", MinPort: minPort, MaxPort: maxPort,
 		}}
 	}
 	quota := cfg.TURN.UserQuota

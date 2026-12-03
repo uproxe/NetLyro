@@ -294,12 +294,13 @@ type dashData struct {
 func (s *Server) adminDashboard(w http.ResponseWriter, r *http.Request, p *page) {
 	cfg := s.Config()
 	_, ou, od, pend := s.hub.Snapshot()
+	dbSize := uint64(max(s.store.DBSize(), 0)) // #nosec G115 -- размер файла неотрицателен
 	d := dashData{
 		Version: Version, OS: runtime.GOOS + "/" + runtime.GOARCH, Uptime: humanDuration(time.Since(s.started)),
 		RegMode: s.RegMode(), TLSMode: cfg.TLS.Mode, TURNMode: cfg.TURN.Mode, Sys: s.collectSysInfo(),
 		Users: s.store.CountUsers(), MaxUsers: s.MaxUsers(), Devices: s.store.CountDevices(),
 		OnlineUsers: ou, OnlineDevices: od, Conns: s.hub.ConnCount(), PendingLinks: pend,
-		SignalsMin: s.sigMin.Load(), SignalsTotal: s.signals.Load(), DBSize: uint64(s.store.DBSize()),
+		SignalsMin: s.sigMin.Load(), SignalsTotal: s.signals.Load(), DBSize: dbSize,
 		TURNAllocs: s.turn.Allocations(),
 	}
 	if exp := s.tls.CertExpiry(cfg.PublicHost); !exp.IsZero() {

@@ -89,11 +89,11 @@ func CheckPassword(password, encoded string) bool {
 		return false
 	}
 	want, err := enc.DecodeString(parts[5])
-	if err != nil || len(want) == 0 {
+	if err != nil || len(want) == 0 || len(want) > 64 {
 		return false
 	}
 	hashSem <- struct{}{}
-	got := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(want)))
+	got := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(want))) // #nosec G115 -- не больше 64
 	<-hashSem
 	releaseMemorySoon()
 	return subtle.ConstantTimeCompare(got, want) == 1

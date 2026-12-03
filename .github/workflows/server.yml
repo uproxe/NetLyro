@@ -474,7 +474,8 @@ jobs:
       - name: Статический анализ — staticcheck и gosec (высокая серьёзность)
         run: |
           go run honnef.co/go/tools/cmd/staticcheck@latest ./...
-          go run github.com/securego/gosec/v2/cmd/gosec@latest -quiet -severity high -confidence medium ./...
+          # нагрузочный инструмент (cmd/netlyro-loadtest) — не часть сервера: самоподписанный сертификат и math/rand там намеренно
+          go run github.com/securego/gosec/v2/cmd/gosec@latest -quiet -severity high -confidence medium -exclude-dir=cmd/netlyro-loadtest ./...
       - name: Итоги
         if: always()
         run: |

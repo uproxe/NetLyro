@@ -48,10 +48,10 @@ func CheckTOTP(secretB32, code string, now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	c := uint64(now.Unix() / 30)
+	c := uint64(now.Unix() / 30) // #nosec G115 -- время после 1970 г., неотрицательно
 	ok := 0
 	for _, d := range []int64{-1, 0, 1} {
-		ok |= subtle.ConstantTimeCompare([]byte(totpCode(secret, uint64(int64(c)+d))), []byte(code))
+		ok |= subtle.ConstantTimeCompare([]byte(totpCode(secret, uint64(int64(c)+d))), []byte(code)) // #nosec G115 -- счётчик ~5·10⁷
 	}
 	return ok == 1
 }
@@ -59,7 +59,7 @@ func CheckTOTP(secretB32, code string, now time.Time) bool {
 // TOTPCodeAt — код на момент t (для тестов и проверки при включении).
 func TOTPCodeAt(secretB32 string, t time.Time) string {
 	secret, _ := b32.DecodeString(strings.ToUpper(secretB32))
-	return totpCode(secret, uint64(t.Unix()/30))
+	return totpCode(secret, uint64(t.Unix()/30)) // #nosec G115 -- время после 1970 г.
 }
 
 // TOTPURI — ссылка otpauth:// для QR-кода в приложении-аутентификаторе.
