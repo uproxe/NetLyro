@@ -175,8 +175,9 @@ func (c *Config) Validate() error {
 	if c.Listen == "" {
 		c.Listen = ":443"
 	}
+	c.Listen = NormalizeListen(c.Listen) // «9443» — то же, что «:9443»
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
-		return fmt.Errorf("неверный listen %q: %w", c.Listen, err)
+		return fmt.Errorf("неверный listen %q (нужно «:порт» или «адрес:порт», например :10443): %w", c.Listen, err)
 	}
 	switch c.TLS.Mode {
 	case TLSModeACME:
