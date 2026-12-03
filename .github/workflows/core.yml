@@ -59,6 +59,40 @@ jobs:
       - name: Известные уязвимости в зависимостях
         run: cargo audit
 
+  fuzz:
+    name: Фаззинг — разбор данных от сервера и собеседника
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core/fuzz
+          key: fuzz
+          cache-on-failure: true
+      - name: Сборка с AddressSanitizer
+        run: cargo fuzz build
+      - name: Фаззинг (libFuzzer, по 3 минуты на цель)
+        run: |
+          # parse — сигнализация, кадры каналов, конверты, ссылки, привязка; olm — расшифровка Olm от
+          # собеседника (с созданием новой сессии); chunk — куски файла с любым размером и номером.
+          set -o pipefail
+          for t in parse olm chunk; do
+            echo "::group::$t"
+            cargo fuzz run "$t" -- -max_total_time=180 -rss_limit_mb=2048 -print_final_stats=1 2>&1 | tail -25
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-artifacts
+          path: core/fuzz/artifacts
+          retention-days: 30
+
   test:
     name: Тесты — ${{ matrix.name }}
     strategy:

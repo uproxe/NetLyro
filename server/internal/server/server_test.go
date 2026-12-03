@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	stdlog "log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -48,13 +49,16 @@ func (s *syncBuf) String() string {
 }
 
 type env struct {
-	t   *testing.T
+	t   testing.TB
 	s   *Server
 	ts  *httptest.Server
 	log *syncBuf
+	// httpLog — журнал самого net/http: туда попадает «http: panic serving …», если обработчик упал
+	// (net/http перехватывает панику, и без этого журнала её не было бы видно).
+	httpLog *syncBuf
 }
 
-func newEnv(t *testing.T, regMode string) *env {
+func newEnv(t testing.TB, regMode string) *env {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := DefaultConfig(dir)
@@ -76,13 +80,19 @@ func newEnv(t *testing.T, regMode string) *env {
 	if err := s.store.SetSetting(SetRegMode, regMode); err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewTLSServer(s.Handler())
+	httpLog := &syncBuf{}
+	ts := httptest.NewUnstartedServer(s.Handler())
+	ts.Config.ErrorLog = stdlog.New(httpLog, "", 0)
+	ts.StartTLS()
 	t.Cleanup(func() {
 		s.hub.closeAll()
 		ts.Close()
 		s.Close()
+		if strings.Contains(httpLog.String(), "panic") {
+			t.Errorf("паника в обработчике: %s", httpLog.String())
+		}
 	})
-	return &env{t: t, s: s, ts: ts, log: logs}
+	return &env{t: t, s: s, ts: ts, log: logs, httpLog: httpLog}
 }
 
 func (e *env) post(path string, body any) (int, map[string]any) {
@@ -158,7 +168,7 @@ func (e *env) mustRegister(u *tUser) {
 }
 
 type tWS struct {
-	t    *testing.T
+	t    testing.TB
 	c    *websocket.Conn
 	msgs chan map[string]any
 	n    atomic.Int64

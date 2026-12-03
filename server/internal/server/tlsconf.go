@@ -37,6 +37,16 @@ type tlsState struct {
 func baseTLS() *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12, // TLS 1.3 выбирается сам, если клиент его поддерживает
+		// Для TLS 1.2 — только ECDHE (прямая секретность) и AEAD: без CBC с SHA-1, которые Go ещё
+		// включает по умолчанию ради старых клиентов. Наборы TLS 1.3 не настраиваются — они все AEAD.
+		CipherSuites: []uint16{
+			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+			tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+		},
 		NextProtos: []string{"http/1.1"},
 	}
 }
