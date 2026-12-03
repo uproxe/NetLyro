@@ -110,6 +110,9 @@ def android():
     if n != 1:
         sys.exit("build.gradle.kts: не найден minSdk")
     s += '\ndependencies {\n    implementation("androidx.core:core:1.16.0")\n}\n'
+    # Проверка lint при сборке выпуска падает внутри самого lint на плагинах камеры (camera_android_camerax,
+    # image_picker_android) — это ошибка инструмента, а не кода; для сборки APK она не нужна.
+    s += '\nandroid {\n    lint {\n        checkReleaseBuilds = false\n    }\n}\n'
     gradle.write_text(s, encoding="utf-8")
 
 
