@@ -2,7 +2,8 @@
 // (libwebrtc), настоящий сервер и собеседник — тестовый клиент netlyro-peer (webrtc-rs).
 //
 // Параметры — через --dart-define: SERVER, FP, READY (файл-сигнал «bob готов»), EXPECT_SHA (SHA-256
-// файла, который пришлёт собеседник), RESULT (куда записать итог), NETLYRO_FFI (путь к библиотеке).
+// файла, который пришлёт собеседник), RESULT (куда записать итог), NETLYRO_FFI (путь к библиотеке),
+// CALL=false — без звонка (на машинах сборки Windows и macOS нет звуковых устройств).
 
 import 'dart:async';
 import 'dart:convert';
@@ -20,6 +21,7 @@ const readyFile = String.fromEnvironment('READY');
 const expectSha = String.fromEnvironment('EXPECT_SHA');
 const resultFile = String.fromEnvironment('RESULT');
 const stepsFile = String.fromEnvironment('STEPS');
+const withCall = bool.fromEnvironment('CALL', defaultValue: true);
 
 /// Ход испытания — в файл (вывод приложения при `flutter test -d linux` не всегда виден).
 void step(String s) {
@@ -39,7 +41,12 @@ Future<T> waitFor<T>(String what, Future<T?> Function() f, {Duration limit = con
 }
 
 Future<String> sha256(String path) async {
-  final r = await Process.run('sha256sum', [path]);
+  if (Platform.isWindows) {
+    // certutil: вторая строка — хеш (в старых версиях — с пробелами между байтами)
+    final r = await Process.run('certutil', ['-hashfile', path, 'SHA256']);
+    return '${r.stdout}'.split('\n')[1].replaceAll(' ', '').trim().toLowerCase();
+  }
+  final r = Platform.isMacOS ? await Process.run('shasum', ['-a', '256', path]) : await Process.run('sha256sum', [path]);
   return '${r.stdout}'.split(' ').first.trim();
 }
 
@@ -83,7 +90,7 @@ void main() {
       'data_dir': '${dir.path}/data',
       'download_dir': '${dir.path}/dl',
       'device_name': 'приложение в CI',
-      'platform': 'linux',
+      'platform': Platform.operatingSystem,
       'key': {'type': 'passphrase', 'value': 'пароль базы для испытания'},
     });
     step('регистрация bob');
@@ -140,63 +147,17 @@ void main() {
     step('сообщения получены и доставлены');
     final conns = await e.reqList('debug.connections');
 
-    // Звонок: приложение звонит alice (тестовый клиент отвечает), 6 секунд разговора. «Микрофон» в CI —
-    // синусоида PulseAudio, звук собеседника уходит в «пустой» выход.
-    final calls = <Map<String, dynamic>>[];
-    final csub = e.on('call').listen((v) {
-      final c = ((v['call'] as Map?) ?? const {}).cast<String, dynamic>();
-      calls.add(c);
-      step('звонок: ${c['state']} ${c['result'] ?? ''} через сервер: ${c['relay']}');
-    });
-    final tCall = DateTime.now();
-    await waitFor('вызов', () async {
-      try {
-        return await e.reqMap('call.start', {'chat': 'alice'});
-      } catch (err) {
-        step('call.start: $err');
-        return null;
-      }
-    }, limit: const Duration(seconds: 60));
-    final active = await waitFor('разговор', () async {
-      final ended = calls.where((c) => c['state'] == 'ended');
-      if (ended.isNotEmpty) throw StateError('звонок завершился раньше разговора: ${ended.first}');
-      final a = calls.where((c) => c['state'] == 'active');
-      return a.isEmpty ? null : a.first;
-    }, limit: const Duration(seconds: 60));
-    final callSetup = DateTime.now().difference(tCall).inMilliseconds;
-    step('разговор начался через $callSetup мс');
-    await Future<void>.delayed(const Duration(seconds: 6));
-    final audio = await (e.rtc! as RtcHost).audioStats();
-    step('звук: $audio');
-    await e.req('call.hangup', {'id': active['id']});
-    final ended = await waitFor('конец звонка', () async {
-      final x = calls.where((c) => c['state'] == 'ended');
-      return x.isEmpty ? null : x.first;
-    }, limit: const Duration(seconds: 30));
-    await csub.cancel();
-    expect(ended['result'], 'answered', reason: 'итог звонка');
-    expect((audio['rx_packets'] ?? 0) > 150, true, reason: 'звук от собеседника: $audio');
-    // Источник-синусоида PulseAudio на машине сборки отдаёт звук неравномерно — пакетов меньше 50 в секунду;
-    // важно, что звук идёт (что это не тишина, проверяет тестовый клиент по размеру кадров).
-    expect((audio['tx_packets'] ?? 0) > 50, true, reason: 'звук собеседнику: $audio');
-
-    final result = {
+    final result = <String, dynamic>{
       'ok': true,
+      'platform': Platform.operatingSystem,
       'file_mb': size / 1048576,
       'file_seconds': secs,
       'mbit_s': size * 8 / 1e6 / secs,
       'received_messages': incoming.length,
       'delivered_messages': delivered.length,
       'connections': conns,
-      'call': {
-        'setup_ms': callSetup,
-        'seconds': ended['seconds'],
-        'relay': active['relay'],
-        'rx_packets': audio['rx_packets'],
-        'tx_packets': audio['tx_packets'],
-        'rx_energy': audio['rx_energy'],
-      },
     };
+    if (withCall) result['call'] = await callAlice(e);
     await File(resultFile).writeAsString(const JsonEncoder.withIndent('  ').convert(result));
     // Даём собеседнику получить последние подтверждения.
     await Future<void>.delayed(const Duration(seconds: 4));
@@ -204,4 +165,54 @@ void main() {
     e.stop();
     step('готово');
   }, timeout: const Timeout(Duration(minutes: 8)));
+}
+
+/// Звонок: приложение звонит alice (тестовый клиент отвечает), 6 секунд разговора. «Микрофон» в CI —
+/// синусоида PulseAudio, звук собеседника уходит в «пустой» выход.
+Future<Map<String, dynamic>> callAlice(Engine e) async {
+  final calls = <Map<String, dynamic>>[];
+  final csub = e.on('call').listen((v) {
+    final c = ((v['call'] as Map?) ?? const {}).cast<String, dynamic>();
+    calls.add(c);
+    step('звонок: ${c['state']} ${c['result'] ?? ''} через сервер: ${c['relay']}');
+  });
+  final tCall = DateTime.now();
+  await waitFor('вызов', () async {
+    try {
+      return await e.reqMap('call.start', {'chat': 'alice'});
+    } catch (err) {
+      step('call.start: $err');
+      return null;
+    }
+  }, limit: const Duration(seconds: 60));
+  final active = await waitFor('разговор', () async {
+    final ended = calls.where((c) => c['state'] == 'ended');
+    if (ended.isNotEmpty) throw StateError('звонок завершился раньше разговора: ${ended.first}');
+    final a = calls.where((c) => c['state'] == 'active');
+    return a.isEmpty ? null : a.first;
+  }, limit: const Duration(seconds: 60));
+  final callSetup = DateTime.now().difference(tCall).inMilliseconds;
+  step('разговор начался через $callSetup мс');
+  await Future<void>.delayed(const Duration(seconds: 6));
+  final audio = await (e.rtc! as RtcHost).audioStats();
+  step('звук: $audio');
+  await e.req('call.hangup', {'id': active['id']});
+  final ended = await waitFor('конец звонка', () async {
+    final x = calls.where((c) => c['state'] == 'ended');
+    return x.isEmpty ? null : x.first;
+  }, limit: const Duration(seconds: 30));
+  await csub.cancel();
+  expect(ended['result'], 'answered', reason: 'итог звонка');
+  expect((audio['rx_packets'] ?? 0) > 150, true, reason: 'звук от собеседника: $audio');
+  // Источник-синусоида PulseAudio на машине сборки отдаёт звук неравномерно — пакетов меньше 50 в секунду;
+  // важно, что звук идёт (что это не тишина, проверяет тестовый клиент по размеру кадров).
+  expect((audio['tx_packets'] ?? 0) > 50, true, reason: 'звук собеседнику: $audio');
+  return {
+    'setup_ms': callSetup,
+    'seconds': ended['seconds'],
+    'relay': active['relay'],
+    'rx_packets': audio['rx_packets'],
+    'tx_packets': audio['tx_packets'],
+    'rx_energy': audio['rx_energy'],
+  };
 }
