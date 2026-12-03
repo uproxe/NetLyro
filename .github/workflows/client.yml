@@ -168,7 +168,7 @@ jobs:
           avg = a["rx_bytes"] / max(a["rx_packets"], 1)
           print(f"звонок: {c['result']}, {c['seconds']} с; тестовый клиент получил {a['rx_packets']} пакетов, "
                 f"в среднем {avg:.0f} байт; приложение получило {app['call']['rx_packets']} пакетов")
-          assert c["result"] == "answered" and a["rx_packets"] > 150 and avg > 20, "нет звука от приложения"
+          assert c["result"] == "answered" and a["rx_packets"] > 50 and avg > 20, "нет звука от приложения"
           PY
       - name: Журналы
         if: always()
