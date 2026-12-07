@@ -48,9 +48,9 @@ class _ChatsPageState extends State<ChatsPage> with EngineEvents {
     } catch (_) {}
   }
 
-  String _preview(Map<String, dynamic>? m) {
-    if (m == null) return 'Нет сообщений';
-    final mine = m['outgoing'] == true ? 'Вы: ' : '';
+  String _preview(Map<String, dynamic>? m, {bool saved = false}) {
+    if (m == null) return saved ? 'Заметки для себя — видны только на ваших устройствах' : 'Нет сообщений';
+    final mine = m['outgoing'] == true && !saved ? 'Вы: ' : '';
     if (m['kind'] == 'file') return '$mine📎 ${m['file']?['name'] ?? 'файл'}';
     if (m['kind'] == 'call') {
       final c = (m['call'] as Map?) ?? const {};
@@ -70,62 +70,79 @@ class _ChatsPageState extends State<ChatsPage> with EngineEvents {
       ),
       body: !loaded
           ? const Center(child: CircularProgressIndicator())
-          : chats.isEmpty
-              ? const _Empty()
-              : ListView.builder(
-                  itemCount: chats.length,
-                  itemBuilder: (context, i) {
-                    final c = chats[i];
-                    final last = (c['last'] as Map?)?.cast<String, dynamic>();
-                    final unread = (c['unread'] as num?)?.toInt() ?? 0;
-                    return ListTile(
-                      leading: Avatar('${c['name']}', online: c['online'] == true),
-                      title: Row(children: [
-                        Flexible(child: Text('${c['name']}', overflow: TextOverflow.ellipsis)),
-                        if (c['verified'] == true)
-                          const Padding(
-                            padding: EdgeInsets.only(left: 4),
-                            child: Icon(Icons.verified_user, size: 14, color: brandAccent),
-                          ),
-                        if (c['key_changed'] == true)
-                          const Padding(
-                            padding: EdgeInsets.only(left: 4),
-                            child: Icon(Icons.warning_amber, size: 16, color: Colors.amber),
-                          ),
-                      ]),
-                      subtitle: Row(children: [
-                        if (last != null && last['outgoing'] == true && last['kind'] == 'text')
-                          Padding(padding: const EdgeInsets.only(right: 4), child: statusIcon('${last['status']}', size: 14)),
-                        Expanded(
-                          child: Text(_preview(last), maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: brandMuted)),
+          : ListView.builder(
+              // Собеседников нет — под «Избранным» подсказка, как их добавить.
+              itemCount: chats.length + (chats.every((c) => c['saved'] == true) ? 1 : 0),
+              itemBuilder: (context, i) {
+                if (i >= chats.length) return const _Empty();
+                final c = chats[i];
+                final last = (c['last'] as Map?)?.cast<String, dynamic>();
+                if (c['saved'] == true) return _saved(last);
+                final unread = (c['unread'] as num?)?.toInt() ?? 0;
+                return ListTile(
+                  leading: Avatar('${c['name']}', online: c['online'] == true),
+                  title: Row(children: [
+                    Flexible(child: Text('${c['name']}', overflow: TextOverflow.ellipsis)),
+                    if (c['verified'] == true)
+                      const Padding(
+                        padding: EdgeInsets.only(left: 4),
+                        child: Icon(Icons.verified_user, size: 14, color: brandAccent),
+                      ),
+                    if (c['key_changed'] == true)
+                      const Padding(
+                        padding: EdgeInsets.only(left: 4),
+                        child: Icon(Icons.warning_amber, size: 16, color: Colors.amber),
+                      ),
+                  ]),
+                  subtitle: Row(children: [
+                    if (last != null && last['outgoing'] == true && last['kind'] == 'text')
+                      Padding(padding: const EdgeInsets.only(right: 4), child: statusIcon('${last['status']}', size: 14)),
+                    Expanded(
+                      child: Text(_preview(last), maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: brandMuted)),
+                    ),
+                  ]),
+                  trailing: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(formatTime((last?['ts'] as num?)?.toInt() ?? 0),
+                          style: const TextStyle(color: brandMuted, fontSize: 12)),
+                      const SizedBox(height: 4),
+                      if (unread > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(color: brandAccent, borderRadius: BorderRadius.circular(10)),
+                          child: Text('$unread',
+                              style: const TextStyle(color: brandBg, fontSize: 12, fontWeight: FontWeight.w600)),
                         ),
-                      ]),
-                      trailing: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(formatTime((last?['ts'] as num?)?.toInt() ?? 0),
-                              style: const TextStyle(color: brandMuted, fontSize: 12)),
-                          const SizedBox(height: 4),
-                          if (unread > 0)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                              decoration: BoxDecoration(color: brandAccent, borderRadius: BorderRadius.circular(10)),
-                              child: Text('$unread',
-                                  style: const TextStyle(color: brandBg, fontSize: 12, fontWeight: FontWeight.w600)),
-                            ),
-                        ],
-                      ),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => ChatScreen(login: '${c['login']}', name: '${c['name']}')),
-                      ),
-                    );
-                  },
-                ),
+                    ],
+                  ),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => ChatScreen(login: '${c['login']}', name: '${c['name']}')),
+                  ),
+                );
+              },
+            ),
     );
   }
+
+  /// «Избранное» — всегда первым.
+  Widget _saved(Map<String, dynamic>? last) => ListTile(
+        leading: const SavedAvatar(),
+        title: const Text('Избранное'),
+        subtitle: Text(_preview(last, saved: true),
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: brandMuted)),
+        trailing: last == null
+            ? null
+            : Text(formatTime((last['ts'] as num?)?.toInt() ?? 0),
+                style: const TextStyle(color: brandMuted, fontSize: 12)),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const ChatScreen(login: savedChat, name: 'Избранное')),
+        ),
+      );
 }
 
 class _Empty extends StatelessWidget {

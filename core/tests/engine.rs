@@ -12,7 +12,7 @@ use netlyro_core::client::IceServer;
 use netlyro_core::engine::db::{Db, FileRow, JEvent, Msg};
 use netlyro_core::engine::{self, Config, KeySource, Output, RtcHost};
 use netlyro_core::p2p::IceCandidate;
-use netlyro_core::store::{MsgStatus, Store};
+use netlyro_core::store::{CleanupPolicy, MsgStatus, SAVED_CHAT, Store};
 use netlyro_core::{Error, Result};
 
 fn msg(id: &str, outgoing: bool, lamport: i64, at: i64) -> Msg {
@@ -194,6 +194,52 @@ fn файлы_и_автоочистка() {
     assert!(db.msg_get("fresh").unwrap().is_some());
 }
 
+#[test]
+fn избранное_не_очищается() {
+    const H: i64 = 3_600_000;
+    let now = 1000 * H;
+    let fill = |db: &Db| {
+        // Заметка и сохранённое из переписки (отправитель — собеседник) — давно, «доставлены» и прочитаны.
+        for (i, (id, sender)) in [("note", "alice"), ("from-bob", "bob")].into_iter().enumerate() {
+            let mut m = msg(id, true, i as i64 + 1, now - 100 * H);
+            m.chat = SAVED_CHAT.into();
+            m.sender = sender.into();
+            m.status = MsgStatus::Delivered as i64;
+            m.delivered_at = Some(now - 100 * H);
+            db.msg_insert(&m).unwrap();
+        }
+        let mut read = msg("read", false, 3, now - 100 * H);
+        read.read_at = Some(now - 90 * H);
+        db.msg_insert(&read).unwrap();
+        db.msg_insert(&msg("old", false, 4, now - 100 * H)).unwrap();
+    };
+    let left = |db: &Db| -> Vec<String> {
+        let mut ids: Vec<String> = ["bob", SAVED_CHAT]
+            .iter()
+            .flat_map(|c| db.msg_list(c, None, 50).unwrap().into_iter().map(|m| m.id))
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    // Движок (со следами в журнале).
+    let s = store();
+    let db = Db(&s);
+    fill(&db);
+    assert_eq!(db.cleanup(true, true, now).unwrap(), 2, "удалены только сообщения переписки");
+    assert_eq!(left(&db), ["from-bob", "note"]);
+    let sums = db.chat_summaries().unwrap();
+    assert_eq!(sums[SAVED_CHAT].1, 0, "в Избранном нет непрочитанных");
+    assert!(sums[SAVED_CHAT].0.is_some());
+
+    // Хранилище — те же правила.
+    let s = store();
+    let db = Db(&s);
+    fill(&db);
+    assert_eq!(s.apply_cleanup(CleanupPolicy { read_after_24h: true, unread_after_72h: true }, now).unwrap(), 2);
+    assert_eq!(left(&db), ["from-bob", "note"]);
+}
+
 // ---------- движок без сервера ----------
 
 struct NoRtc;
@@ -271,6 +317,12 @@ fn движок_без_аккаунта() {
         assert!(h.request("link.parse", json!({"url": "https://example.org"})).await.is_err());
 
         assert!(h.request("messages.send", json!({"chat": "bob", "text": "привет"})).await.is_err());
+        assert!(
+            h.request("messages.send", json!({"chat": SAVED_CHAT, "text": "заметка"})).await.is_err(),
+            "нет аккаунта"
+        );
+        assert!(h.request("messages.save", json!({"id": "нет"})).await.is_err());
+        assert!(h.request("files.send", json!({"chat": SAVED_CHAT, "path": "/etc/hostname"})).await.is_err());
         assert!(h.request("нет.такого", json!({})).await.is_err());
         let s = h.request("settings.get", json!({})).await.unwrap();
         assert!(s["download_dir"].as_str().unwrap().ends_with("downloads"));

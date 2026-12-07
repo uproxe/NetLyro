@@ -117,6 +117,22 @@ Future<String?> askText(
   return r;
 }
 
+/// Чат «Избранное» — заметки для себя (идентификатор в ядре; логин собеседника с `@` не начинается).
+const savedChat = '@saved';
+
+/// Значок «Избранного» вместо буквы собеседника.
+class SavedAvatar extends StatelessWidget {
+  const SavedAvatar({super.key, this.size = 44});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => CircleAvatar(
+        radius: size / 2,
+        backgroundColor: brandAccent.withValues(alpha: 0.22),
+        child: Icon(Icons.bookmark, color: brandAccent, size: size * 0.5),
+      );
+}
+
 Color _avatarColor(String s) {
   const colors = [
     Color(0xFF38BDF8),

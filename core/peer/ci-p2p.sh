@@ -19,7 +19,8 @@
 #      (kill -9) и после перезапуска продолжает с места обрыва;
 #   4. симметричный NAT, у получателя на 12 секунд пропадает сеть посередине файла 300 МБ;
 #   5. второе устройство alice: привязка по QR-коду и проверочному коду, контакты из состояния
-#      аккаунта, история переписки от первого устройства напрямую, затем переписка с двух устройств;
+#      аккаунта, история переписки и Избранное (заметки, правка, сохранённое из переписки) от первого
+#      устройства напрямую, затем переписка с двух устройств;
 #   6. звонки: звонит на обоих устройствах alice, отвечает одно, второе перестаёт звонить; звук в обе
 #      стороны; через TURN за симметричным NAT; у одного из собеседников на 5 секунд пропадает сеть
 #      посреди разговора — звонок продолжается; отказ.
@@ -241,13 +242,15 @@ scenario_direct() {
 }
 
 scenario_devices() {
-  log "Сценарий 5: второе устройство alice — привязка, контакты и история от своего устройства, переписка с двух устройств"
+  log "Сценарий 5: второе устройство alice — привязка, контакты, история и Избранное от своего устройства, переписка с двух устройств"
   local q=$NL/link.qr c=$NL/link.code stop=$NL/link.stop
   rm -f "$q" "$c" "$stop"
   # Первое устройство подтверждает новое и остаётся в сети, пока новое не получит историю.
-  run_peer pubA alice bob "$RESULTS/5-alice-approve.json" --approve-qr "$q" --approve-code "$c" --stop-file "$stop" & local a=$!
+  # Перед этим оно пишет три заметки в Избранное (первую правит) и сохраняет туда одно сообщение переписки.
+  run_peer pubA alice bob "$RESULTS/5-alice-approve.json" --approve-qr "$q" --approve-code "$c" --stop-file "$stop" \
+    --notes 3 & local a=$!
   ip netns exec pubA "$PEER" link --server 11.0.0.1:8443 --fp "$FP" --data "$NL/u/alice2" --login alice \
-    --password "$PASS" --name alice2 --qr-file "$q" --code-file "$c" --peer bob --expect-history 21 --timeout 300 \
+    --password "$PASS" --name alice2 --qr-file "$q" --code-file "$c" --peer bob --expect-history 21 --expect-notes 4 --timeout 300 \
     --report "$RESULTS/5-alice2-link.json" >"$RESULTS/5-alice2-link.json.out" 2>"$RESULTS/5-alice2-link.json.log" & local n=$!
   if ! wait $n; then
     touch "$stop"; wait $a || true
@@ -260,6 +263,7 @@ scenario_devices() {
 import json, sys
 r = json.load(open(sys.argv[1]))
 assert r["linked"] and r["contacts_synced"] and r["history"] >= 21, r
+assert r["notes"] >= 4 and r["notes_edited"], r
 print(f"привязка за {r['link_seconds']:.1f} с, контакты получены, история: {r['history']} сообщений за {r['history_seconds']:.1f} с")
 PY
   # Переписка: bob пишет обоим устройствам alice, alice2 отвечает, первое устройство видит ответ синхронизацией.
@@ -445,7 +449,8 @@ l = load("5-alice2-link.json")
 if l:
     print(f"\nСценарий 5 — второе устройство: привязка за {l['link_seconds']:.1f} с, контакты из состояния аккаунта: "
           f"{'да' if l['contacts_synced'] else 'нет'}, история от первого устройства: {l['history']} сообщений "
-          f"за {l['history_seconds']:.1f} с.")
+          f"за {l['history_seconds']:.1f} с, заметок Избранного: {l.get('notes', 0)}"
+          f"{' (с правкой)' if l.get('notes_edited') else ''}.")
 calls = [("6а. Звонок напрямую, у собеседника два устройства", "6a-bob.json"), ("6б. Звонок через TURN", "6b-gina.json"),
          ("6в. Звонок, у собеседника на 5 с пропала сеть", "6c-erin.json"), ("6г. Отказ", "6d-carol.json")]
 if any(load(f) for _, f in calls):

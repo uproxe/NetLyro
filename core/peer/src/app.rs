@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use netlyro_core::engine::{self, Config, EngineHandle, KeySource, Output};
 use netlyro_core::files::CHUNK_SIZE;
+use netlyro_core::store::SAVED_CHAT as SAVED;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
@@ -31,6 +32,8 @@ pub struct Report {
     pub own_from_other_device: u32,
     pub file: Option<FileReport>,
     pub approved_device: bool,
+    /// Заметок в «Избранном» (записанных этим запуском, включая сохранённое из переписки).
+    pub notes: u32,
     pub calls: Vec<CallReport>,
     pub seconds: f64,
 }
@@ -77,6 +80,8 @@ pub struct Opts {
     pub own_tag: String,
     pub send_file: Option<PathBuf>,
     pub expect_file: bool,
+    /// Записать столько заметок в «Избранное» (первую — изменить) и сохранить туда одно сообщение переписки.
+    pub notes: u32,
     pub approve_qr: Option<PathBuf>,
     pub approve_code: Option<PathBuf>,
     pub stop_file: Option<PathBuf>,
@@ -216,6 +221,38 @@ fn save_marks(data: &Path, m: &HashMap<String, bool>) -> Result<(), String> {
     std::fs::write(data.join("work.json"), serde_json::to_vec(m).unwrap_or_default()).map_err(|e| e.to_string())
 }
 
+/// «Избранное»: заметки (первая — с правкой) и одно сообщение переписки, сохранённое туда.
+async fn notes(c: &Client, o: &Opts, rep: &mut Report) -> Result<(), String> {
+    let mut first = String::new();
+    for i in 1..=o.notes {
+        let m = c.req("messages.send", json!({"chat": SAVED, "text": format!("заметка {i}")})).await?;
+        if m["status"] != "delivered" || m["chat"] != SAVED {
+            return Err(format!("заметка не сохранилась как надо: {m}"));
+        }
+        if i == 1 {
+            first = m["id"].as_str().unwrap_or_default().to_owned();
+        }
+        rep.notes += 1;
+    }
+    c.req("messages.edit", json!({"id": first, "text": "заметка 1 (изменена)"})).await?;
+    // Из переписки — первое текстовое сообщение, если оно есть.
+    let msgs = c.req("messages.list", json!({"chat": o.peer, "limit": 50})).await?;
+    if let Some(id) = msgs.as_array().into_iter().flatten().find(|m| m["kind"] == "text").and_then(|m| m["id"].as_str())
+    {
+        let m = c.req("messages.save", json!({"id": id})).await?;
+        if m["chat"] != SAVED {
+            return Err(format!("сохранённое не попало в Избранное: {m}"));
+        }
+        rep.notes += 1;
+    }
+    let chats = c.req("chats.list", json!({})).await?;
+    if chats[0]["saved"] != true {
+        return Err(format!("Избранное не первое в списке чатов: {}", chats[0]));
+    }
+    log(format!("в Избранном заметок: {}", rep.notes));
+    Ok(())
+}
+
 /// Обычный запуск: связь, контакт, работа, ожидание результата.
 pub async fn run(mut c: Client, data: &Path, o: Opts) -> Report {
     let started = Instant::now();
@@ -245,6 +282,11 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
         marks.insert(key, true);
         save_marks(data, &marks)?;
         log(format!("поставлено в очередь сообщений: {}", o.send_messages));
+    }
+    if o.notes > 0 && !marks.get("notes").copied().unwrap_or(false) {
+        notes(c, o, rep).await?;
+        marks.insert("notes".into(), true);
+        save_marks(data, &marks)?;
     }
     if let Some(p) = &o.send_file {
         let key = format!("file:{}", p.display());
@@ -534,6 +576,9 @@ pub struct LinkReport {
     pub linked: bool,
     pub contacts_synced: bool,
     pub history: u32,
+    /// Заметок «Избранного», пришедших от своего устройства, и есть ли среди них изменённая.
+    pub notes: u32,
+    pub notes_edited: bool,
     pub link_seconds: f64,
     pub history_seconds: f64,
     pub connections: Vec<ConnReport>,
@@ -549,6 +594,8 @@ pub struct LinkOpts {
     pub code_file: PathBuf,
     pub peer: String,
     pub expect_history: u32,
+    /// Сколько заметок «Избранного» должно прийти (одна из них — изменённая).
+    pub expect_notes: u32,
     pub timeout: Duration,
 }
 
@@ -611,7 +658,12 @@ async fn link_inner(c: &mut Client, o: &LinkOpts, rep: &mut LinkReport, started:
         if rep.contacts_synced {
             let msgs = c.req("messages.list", json!({"chat": o.peer, "limit": 500})).await?;
             rep.history = msgs.as_array().map(|a| a.len()).unwrap_or(0) as u32;
-            if rep.history >= o.expect_history {
+            let notes = c.req("messages.list", json!({"chat": SAVED, "limit": 500})).await?;
+            let notes = notes.as_array().cloned().unwrap_or_default();
+            rep.notes = notes.len() as u32;
+            rep.notes_edited = notes.iter().any(|m| m["edited"] == true && m["text"] == "заметка 1 (изменена)");
+            let notes_ok = o.expect_notes == 0 || (rep.notes >= o.expect_notes && rep.notes_edited);
+            if rep.history >= o.expect_history && notes_ok {
                 rep.history_seconds = t0.elapsed().as_secs_f64();
                 log(format!("история получена: {} сообщений за {:.1} с", rep.history, rep.history_seconds));
                 // Даём подтвердить последнюю пачку.
@@ -622,7 +674,10 @@ async fn link_inner(c: &mut Client, o: &LinkOpts, rep: &mut LinkReport, started:
         }
         while c.next(Duration::from_millis(300)).await.is_some() {}
     }
-    Err(format!("тайм-аут: контакты {}, история {} из {}", rep.contacts_synced, rep.history, o.expect_history))
+    Err(format!(
+        "тайм-аут: контакты {}, история {} из {}, заметки {} из {} (изменённая: {})",
+        rep.contacts_synced, rep.history, o.expect_history, rep.notes, o.expect_notes, rep.notes_edited
+    ))
 }
 
 /// Регистрация аккаунта с этим устройством.

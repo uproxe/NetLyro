@@ -145,6 +145,19 @@ void main() {
       return m.length >= 3 ? m : null;
     });
     step('сообщения получены и доставлены');
+
+    // Избранное: заметка с правкой и сохранённое сообщение alice; первым в списке чатов.
+    final note = await e.reqMap('messages.send', {'chat': '@saved', 'text': 'заметка'});
+    await e.req('messages.edit', {'id': note['id'], 'text': 'заметка (изменена)'});
+    await e.req('messages.save', {'id': incoming.first['id']});
+    final notes = await e.reqList('messages.list', {'chat': '@saved', 'limit': 10});
+    expect(notes.length, 2, reason: 'заметок в Избранном');
+    expect(notes.any((m) => m['text'] == 'заметка (изменена)' && m['edited'] == true), isTrue, reason: 'правка заметки');
+    expect(notes.any((m) => m['sender'] == 'alice' && m['text'] == incoming.first['text']), isTrue,
+        reason: 'сохранённое от alice');
+    final chats = await e.reqList('chats.list');
+    expect(chats.first['saved'], isTrue, reason: 'Избранное первым в списке чатов');
+    step('Избранное: заметка, правка и сохранённое сообщение');
     final conns = await e.reqList('debug.connections');
 
     final result = <String, dynamic>{
@@ -155,6 +168,7 @@ void main() {
       'mbit_s': size * 8 / 1e6 / secs,
       'received_messages': incoming.length,
       'delivered_messages': delivered.length,
+      'notes': notes.length,
       'connections': conns,
     };
     if (withCall) result['call'] = await callAlice(e);
