@@ -247,7 +247,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
       if (isCall) (Icons.call, 'Позвонить', 'call'),
       if (isText) (Icons.copy, 'Копировать', 'copy'),
       if ((isText || fileHere) && !saved) (Icons.bookmark_add_outlined, 'В Избранное', 'save'),
-      if (savedFile && f!['state'] == 'done') ...[
+      if (savedFile && f['state'] == 'done') ...[
         (Icons.open_in_new, 'Открыть', 'sopen'),
         (Icons.download_outlined, 'Сохранить в загрузки', 'sexport'),
         (Icons.phonelink_erase_outlined, 'Убрать с этого устройства', 'sdrop'),
