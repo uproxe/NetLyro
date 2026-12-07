@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../core/audio.dart';
+import '../core/background.dart';
 import '../core/bridge.dart';
 import '../core/platform.dart';
 import 'audio_devices.dart';
@@ -82,7 +83,7 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
     super.initState();
     _load();
     listen('state', (_) => _load());
-    if (Platform.isAndroid) {
+    if (isPhone) {
       WidgetsBinding.instance.addObserver(this);
       _perms();
     }
@@ -101,12 +102,12 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
   }
 
   Future<void> _perms() async {
-    final p = await androidPermissions();
+    final p = await phonePermissions();
     if (mounted) setState(() => perms = p);
   }
 
   Future<void> _fix(String what) async {
-    await androidFix(what);
+    await phoneFix(what);
     await Future<void>.delayed(const Duration(milliseconds: 500));
     _perms();
   }
@@ -134,6 +135,37 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
           'Без ограничений экономии заряда. Вернуть ограничение — в списке «Оптимизация батареи» системы',
           'Система может остановить приложение — сообщения и звонки придут только после его открытия. '
               'Нажмите, чтобы снять ограничение'),
+    ];
+  }
+
+  /// iPhone: уведомления и работа в фоне (push Apple бесплатной подписи недоступен — см. core/background.dart).
+  List<Widget> _iosSection() {
+    final good = perms['notifications'] ?? true;
+    return [
+      const SectionTitle('Звонки и уведомления'),
+      ListTile(
+        leading: Icon(Icons.notifications_outlined, color: good ? null : Colors.amber),
+        title: const Text('Уведомления'),
+        subtitle: Text(good
+            ? 'Разрешены'
+            : 'Выключены — входящие сообщения и звонки не будут видны. Нажмите, чтобы разрешить'),
+        trailing: good ? const Icon(Icons.check, color: brandAccent) : const Icon(Icons.chevron_right),
+        onTap: () => _fix('notifications'),
+      ),
+      SwitchListTile(
+        secondary: const Icon(Icons.sync_outlined),
+        title: const Text('Работа в фоне'),
+        subtitle: Text(Background.on
+            ? 'Свёрнутый NetLyro остаётся на связи и сообщает о сообщениях и звонках. Не работает, если смахнуть '
+                'его из списка открытых приложений или перезагрузить телефон, — тогда откройте снова. '
+                'Батарея расходуется немного больше'
+            : 'Выключена — свёрнутый NetLyro засыпает: сообщения и звонки придут, только когда вы его откроете'),
+        value: Background.on,
+        onChanged: (v) async {
+          await Background.set(v);
+          if (mounted) setState(() {});
+        },
+      ),
     ];
   }
 
@@ -259,6 +291,7 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
               ),
             ),
             if (Platform.isAndroid) ..._androidSection(),
+            if (Platform.isIOS) ..._iosSection(),
             ..._audioSection(),
             const SectionTitle('Файлы'),
             ListTile(

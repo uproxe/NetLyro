@@ -116,7 +116,8 @@ Future<void> openFolder(String path) async {
   }
 }
 
-// ---------- Android: фоновая служба, звонки, уведомления, разрешения ----------
+// ---------- Телефон (Android и iPhone): фоновая работа, звонки, уведомления, разрешения ----------
+// Один канал `netlyro/platform`: на Android — MainActivity.kt, на iPhone — NetLyroPlatform.swift.
 
 /// Обработчик вызовов из Kotlin (кнопки уведомлений: ответить, отклонить, завершить).
 void onAndroidCallAction(void Function(String action, String id) f) {
@@ -130,8 +131,11 @@ void onAndroidCallAction(void Function(String action, String id) f) {
   });
 }
 
-Future<T?> _android<T>(String method, [Map<String, dynamic>? args]) async {
-  if (!Platform.isAndroid) return null;
+/// Телефон: Android или iPhone (у компьютеров своего платформенного кода нет).
+bool get isPhone => Platform.isAndroid || Platform.isIOS;
+
+Future<T?> _native<T>(String method, [Map<String, dynamic>? args]) async {
+  if (!isPhone) return null;
   try {
     return await _channel.invokeMethod<T>(method, args);
   } catch (_) {
@@ -139,41 +143,54 @@ Future<T?> _android<T>(String method, [Map<String, dynamic>? args]) async {
   }
 }
 
-/// Фоновая служба: постоянное соединение с сервером, пока приложение свёрнуто.
-Future<void> androidServiceStart() => _android('serviceStart');
-Future<void> androidServiceStop() => _android('serviceStop');
+/// Android: фоновая служба — постоянное соединение с сервером, пока приложение свёрнуто.
+Future<void> androidServiceStart() => Platform.isAndroid ? _native('serviceStart') : Future.value();
+Future<void> androidServiceStop() => Platform.isAndroid ? _native('serviceStop') : Future.value();
 
-/// Мелодия входящего (`ring`), гудки (`ringback`), тишина (`stop`).
-Future<void> androidSound(String op) => _android('sound', {'op': op});
+/// iPhone: работа в фоне — пока приложение свёрнуто, оно не засыпает (играет тишину) и остаётся на связи.
+Future<void> iosBackground(bool on) => Platform.isIOS ? _native('background', {'on': on}) : Future.value();
 
-/// Входящий звонок в виде системного уведомления (на заблокированном экране — на весь экран).
-Future<void> androidCallIncoming(String id, String name) => _android('callIncoming', {'id': id, 'name': name});
+/// iPhone: спросить разрешение на уведомления (система спросит один раз).
+Future<bool> iosAskNotifications() async => Platform.isIOS && (await _native<bool>('askNotifications') ?? false);
 
-/// Идёт разговор: служба получает тип «звонок» и «микрофон», в шторке — «Идёт звонок».
-Future<void> androidCallOngoing(String id, String name) => _android('callOngoing', {'id': id, 'name': name});
+/// iPhone: приложение открыли во время входящего — повторяющиеся уведомления больше не нужны.
+Future<void> iosRingStop() => Platform.isIOS ? _native('ringStop') : Future.value();
+
+/// Мелодия входящего (`ring`), гудки (`ringback`), тишина (`stop`). На iPhone — файл мелодии `path`.
+Future<void> phoneSound(String op, [String path = '']) => _native('sound', {'op': op, 'path': path});
+
+/// Входящий звонок в виде системного уведомления (Android: на заблокированном экране — на весь экран;
+/// iPhone: повторяется с мелодией из файла `sound`, пока звонят).
+Future<void> phoneCallIncoming(String id, String name, {String sound = ''}) =>
+    _native('callIncoming', {'id': id, 'name': name, 'sound': sound});
+
+/// Идёт разговор: Android — служба получает тип «звонок» и «микрофон», в шторке «Идёт звонок»;
+/// iPhone — звуком управляет WebRTC.
+Future<void> phoneCallOngoing(String id, String name) => _native('callOngoing', {'id': id, 'name': name});
 
 /// Звонок завершён: убрать уведомления звонка; `missed` — показать «пропущенный».
-Future<void> androidCallEnded(String id, String name, {bool missed = false}) =>
-    _android('callEnded', {'id': id, 'name': name, 'missed': missed});
+Future<void> phoneCallEnded(String id, String name, {bool missed = false}) =>
+    _native('callEnded', {'id': id, 'name': name, 'missed': missed});
 
 /// Новое сообщение, пока приложение не на экране (без текста — только от кого).
-Future<void> androidMessageNotify(String chat, String name) => _android('messageNotify', {'chat': chat, 'name': name});
+Future<void> phoneMessageNotify(String chat, String name) => _native('messageNotify', {'chat': chat, 'name': name});
 
-/// Экран звонка поверх блокировки и датчик приближения (гасит экран у уха).
-Future<void> androidCallScreen(bool on, {bool proximity = false}) =>
-    _android('callScreen', {'on': on, 'proximity': proximity});
+/// Экран звонка (Android — поверх блокировки) и датчик приближения (гасит экран у уха).
+Future<void> phoneCallScreen(bool on, {bool proximity = false}) =>
+    _native('callScreen', {'on': on, 'proximity': proximity});
 
-/// Разрешение на микрофон (запрашивается при первом звонке).
+/// Разрешение на микрофон (запрашивается при первом звонке; на iPhone — системой при первом звонке).
 Future<bool> ensureMicPermission() async {
   if (!Platform.isAndroid) return true;
-  return await _android<bool>('requestPermission', {'name': 'mic'}) ?? false;
+  return await _native<bool>('requestPermission', {'name': 'mic'}) ?? false;
 }
 
-/// Состояние разрешений для раздела настроек: notifications, full_screen, battery (true — всё хорошо).
-Future<Map<String, bool>> androidPermissions() async {
-  final m = await _android<Map>('permissions');
+/// Состояние разрешений для раздела настроек (true — всё хорошо): notifications; на Android ещё full_screen и
+/// battery.
+Future<Map<String, bool>> phonePermissions() async {
+  final m = await _native<Map>('permissions');
   return {for (final e in (m ?? const {}).entries) '${e.key}': e.value == true};
 }
 
 /// Запросить разрешение или открыть нужный экран настроек: notifications, full_screen, battery.
-Future<void> androidFix(String what) => _android('fix', {'what': what});
+Future<void> phoneFix(String what) => _native('fix', {'what': what});

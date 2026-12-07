@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../core/background.dart';
 import '../core/bridge.dart';
 import '../core/calls.dart';
 import '../core/platform.dart';
@@ -60,6 +61,8 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
     AppState.I.refresh();
     // Android: служба держит связь с сервером, пока приложение свёрнуто (сообщения и звонки).
     if (Platform.isAndroid) androidServiceStart();
+    // iPhone: работа в фоне и разрешение на уведомления.
+    Background.start();
     listen('state', (v) => AppState.I.set(v));
     listen('auth.required', (v) => _relogin('${v['message'] ?? ''}'));
     listen('password.change_required', (_) => changePasswordDialog(context, forced: true));
@@ -94,9 +97,9 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
     listen('edit.rejected', (_) => toast('Собеседник уже прочитал сообщение — изменить нельзя.'));
     listen('incoming', (v) {
       final m = (v['msg'] as Map?) ?? {};
-      if (Platform.isAndroid && !Calls.I.foreground) {
-        // Пропущенный звонок Android покажет сам (уведомление «пропущенный»).
-        if (m['kind'] != 'call') androidMessageNotify('${v['chat']}', '${v['chat']}');
+      if (isPhone && !Calls.I.foreground) {
+        // Пропущенный звонок телефон покажет сам (уведомление «пропущенный»).
+        if (m['kind'] != 'call') phoneMessageNotify('${v['chat']}', '${v['chat']}');
         return;
       }
       if (v['chat'] == openChat) return;

@@ -1,6 +1,7 @@
 // Звонок и гудки. Без лишних библиотек: на Windows — PlaySound из winmm (есть в любой Windows),
 // на macOS — afplay, на Linux — paplay/pw-play/aplay (то, что есть в системе), на Android — мелодия
-// звонка системы и стандартный тон «вызов» (ToneGenerator) через платформенный канал.
+// звонка системы и стандартный тон «вызов» (ToneGenerator) через платформенный канал, на iPhone — те же файлы
+// через AVAudioPlayer (сторонние программы там запускать нельзя).
 
 import 'dart:async';
 import 'dart:ffi';
@@ -44,8 +45,8 @@ class Ringer {
     _now = _Tone.none;
     _gen++;
     try {
-      if (Platform.isAndroid) {
-        await androidSound('stop');
+      if (isPhone) {
+        await phoneSound('stop');
       } else if (Platform.isWindows) {
         _playSound?.call(nullptr, 0, 0);
       } else {
@@ -56,20 +57,21 @@ class Ringer {
   }
 
   static Future<void> _play(_Tone t) async {
-    // iOS: сторонние программы запускать нельзя, а мелодию без уведомлений (их на iOS у NetLyro нет —
-    // нужен платный сертификат) играет только открытое приложение; звонок виден на экране.
-    if (Platform.isIOS) return;
     if (_now == t) return;
     await stop();
     _now = t;
     final gen = ++_gen;
     try {
       if (Platform.isAndroid) {
-        await androidSound(t == _Tone.ring ? 'ring' : 'ringback');
+        await phoneSound(t == _Tone.ring ? 'ring' : 'ringback');
         return;
       }
       final file = await _file(t);
       if (gen != _gen) return;
+      if (Platform.isIOS) {
+        await phoneSound(t == _Tone.ring ? 'ring' : 'ringback', file);
+        return;
+      }
       if (Platform.isWindows) {
         _playSound ??= DynamicLibrary.open('winmm.dll').lookupFunction<_PlaySoundNative, _PlaySoundDart>('PlaySoundW');
         final p = file.toNativeUtf16();
@@ -103,6 +105,9 @@ class Ringer {
     }
     return null;
   }
+
+  /// Файл мелодии входящего — на iPhone им звучит уведомление о звонке.
+  static Future<String> ringFile() => _file(_Tone.ring);
 
   static Future<String> _file(_Tone t) async {
     final cached = t == _Tone.ring ? _ringFile : _backFile;

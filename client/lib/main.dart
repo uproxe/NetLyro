@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/audio.dart';
+import 'core/background.dart';
 import 'core/bridge.dart';
 import 'core/calls.dart';
 import 'core/desktop_entry.dart';
@@ -78,6 +79,7 @@ class _StartGateState extends State<StartGate> {
       }
       setState(() => phase = _Phase.loading);
       await initWebRtc(data); // настройки звука — до первого соединения
+      await Background.load(data);
       unawaited(ensureLinuxDesktopEntry());
       Engine.I.rtc ??= RtcHost(Engine.I);
       if (Platform.isAndroid) {
@@ -216,6 +218,7 @@ class _StartGateState extends State<StartGate> {
         return HomeScreen(onLoggedOut: () {
           // Аккаунта на устройстве больше нет — фоновой службе нечего держать.
           if (Platform.isAndroid) androidServiceStop();
+          Background.stop();
           setState(() => phase = _Phase.onboarding);
         });
     }
