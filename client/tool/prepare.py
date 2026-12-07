@@ -183,6 +183,20 @@ def ios():
         '\n\t\t\t\tDEAD_CODE_STRIPPING = NO;'))
     s = re.sub(r"IPHONEOS_DEPLOYMENT_TARGET = \d+\.\d+;", "IPHONEOS_DEPLOYMENT_TARGET = 15.0;", s)
     pbx.write_text(s, encoding="utf-8")
+    # Работа в фоне, уведомления, звук звонка — свой класс в AppDelegate.swift (так он точно в составе Runner
+    # и не нужно править список файлов проекта), регистрируется рядом с модулями Flutter.
+    delegate = runner / "AppDelegate.swift"
+    s = delegate.read_text(encoding="utf-8")
+    reg = re.search(r"GeneratedPluginRegistrant\.register\(with: ([^)]+)\)", s)
+    if not reg:
+        sys.exit(f"{delegate}: не найдена регистрация модулей — шаблон Flutter изменился")
+    if "NetLyroPlatform" not in s:
+        s = s.replace(reg.group(0), reg.group(0) + (
+            f'\n    if let r = {reg.group(1)}.registrar(forPlugin: "NetLyroPlatform") {{'
+            f"\n      NetLyroPlatform.register(with: r)\n    }}"), 1)
+        s = ("import AVFoundation\nimport UserNotifications\n" + s.rstrip() + "\n\n"
+             + (PLAT / "ios" / "NetLyroPlatform.swift").read_text(encoding="utf-8"))
+        delegate.write_text(s, encoding="utf-8")
     podfile = ROOT / "ios" / "Podfile"
     if podfile.exists():
         p = podfile.read_text(encoding="utf-8")

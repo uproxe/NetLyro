@@ -23,12 +23,13 @@ class Calls extends ChangeNotifier {
 
   bool speaker = false;
   StreamSubscription? _sub;
+  AppLifecycleListener? _life;
   Timer? _hide;
 
   String get state => '${call?['state'] ?? ''}';
   bool get visible => call != null || last != null;
 
-  /// Приложение на экране (на Android без этого входящий показывается системным уведомлением).
+  /// Приложение на экране (иначе телефон показывает входящий системным уведомлением).
   bool get foreground => WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
   /// Подписаться на события движка (один раз после запуска движка).
@@ -44,6 +45,14 @@ class Calls extends ChangeNotifier {
           hangup(id);
       }
     });
+    // iPhone: открыли приложение (например, из уведомления), пока звонят, — дальше звонит само приложение.
+    if (Platform.isIOS) {
+      _life ??= AppLifecycleListener(onResume: () {
+        if (state != 'incoming') return;
+        iosRingStop();
+        Ringer.ring();
+      });
+    }
     // Звонок мог начаться, пока интерфейса не было (Android: приложение открыли из уведомления).
     Engine.I.req('call.get').then((v) {
       if (v is Map && v.isNotEmpty) _on(v.cast<String, dynamic>());
@@ -70,10 +79,10 @@ class Calls extends ChangeNotifier {
         notifyListeners();
       });
       Ringer.stop();
-      if (Platform.isAndroid) {
+      if (isPhone) {
         final missed = c['outgoing'] != true && c['result'] == 'missed' && !foreground;
-        androidCallEnded(id, nameOf(c), missed: missed);
-        androidCallScreen(false);
+        phoneCallEnded(id, nameOf(c), missed: missed);
+        phoneCallScreen(false);
       }
       notifyListeners();
       return;
@@ -84,8 +93,12 @@ class Calls extends ChangeNotifier {
     if (st != prev) {
       switch (st) {
         case 'incoming':
-          if (Platform.isAndroid && !foreground) {
-            androidCallIncoming(id, nameOf(c));
+          if (isPhone && !foreground) {
+            if (Platform.isIOS) {
+              Ringer.ringFile().then((f) => phoneCallIncoming(id, nameOf(c), sound: f));
+            } else {
+              phoneCallIncoming(id, nameOf(c));
+            }
           } else {
             Ringer.ring();
           }
@@ -94,9 +107,9 @@ class Calls extends ChangeNotifier {
         default:
           Ringer.stop();
       }
-      if (Platform.isAndroid && (st == 'connecting' || st == 'active' || st == 'calling')) {
-        androidCallOngoing(id, nameOf(c));
-        androidCallScreen(true, proximity: !speaker);
+      if (isPhone && (st == 'connecting' || st == 'active' || st == 'calling')) {
+        phoneCallOngoing(id, nameOf(c));
+        phoneCallScreen(true, proximity: !speaker);
       }
     }
     notifyListeners();
@@ -148,7 +161,7 @@ class Calls extends ChangeNotifier {
     try {
       await Helper.setSpeakerphoneOn(on);
     } catch (_) {}
-    if (Platform.isAndroid) androidCallScreen(true, proximity: !on);
+    if (isPhone) phoneCallScreen(true, proximity: !on);
     notifyListeners();
   }
 }
