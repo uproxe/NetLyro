@@ -1,4 +1,5 @@
-//! Переписка: отправка, приём, отметки «доставлено» и «прочитано», правка, удаление.
+//! Переписка: отправка, приём, отметки «доставлено» и «прочитано», правка, удаление; «Избранное» —
+//! заметки для себя ([`SAVED_CHAT`]): хранятся в истории и уходят только на свои устройства синхронизацией.
 
 use serde_json::{Value, json};
 
@@ -6,7 +7,7 @@ use super::Core;
 use super::db::Msg;
 use crate::envelope::Envelope;
 use crate::files::FileOffer;
-use crate::store::MsgStatus;
+use crate::store::{MsgStatus, SAVED_CHAT};
 use crate::util::{now_ms, random_id};
 use crate::{Error, Result};
 
@@ -73,6 +74,16 @@ impl Core {
             out.push(v);
         }
         out.sort_by(|a, b| b["sort"].as_i64().cmp(&a["sort"].as_i64()));
+        // «Избранное» — всегда первым.
+        let last = sums.get(SAVED_CHAT).and_then(|(m, _)| m.as_ref());
+        out.insert(
+            0,
+            json!({
+                "chat": SAVED_CHAT, "login": SAVED_CHAT, "name": "Избранное", "saved": true, "unread": 0,
+                "last": last.map(|m| self.msg_json(m)).unwrap_or(Value::Null),
+                "sort": last.map(|m| m.ts.max(m.received_at)).unwrap_or(0),
+            }),
+        );
         Ok(json!(out))
     }
 
@@ -132,7 +143,6 @@ impl Core {
     }
 
     pub async fn message_send(&mut self, chat: &str, text: &str) -> Result<Value> {
-        self.contact_for_send(chat)?;
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("пустое сообщение".into()));
@@ -140,6 +150,11 @@ impl Core {
         if text.chars().count() > MAX_TEXT {
             return Err(Error::Invalid(format!("сообщение длиннее {MAX_TEXT} символов")));
         }
+        if chat == SAVED_CHAT {
+            let me = self.acct()?.login.clone();
+            return self.note_add(text, &me).await;
+        }
+        self.contact_for_send(chat)?;
         let lamport = self.next_lamport()?;
         let a = self.acct()?;
         let m = Msg {
@@ -159,6 +174,48 @@ impl Core {
             edited_at: None,
         };
         self.deliver_new(m).await
+    }
+
+    /// Заметка в «Избранное»: в историю и в журнал (оттуда — на свои устройства), больше никуда.
+    /// `from` — чей текст: свой логин или собеседника, если сохранено из переписки с ним.
+    async fn note_add(&mut self, text: &str, from: &str) -> Result<Value> {
+        let lamport = self.next_lamport()?;
+        let a = self.acct()?;
+        let now = now_ms();
+        let m = Msg {
+            id: random_id(16),
+            chat: SAVED_CHAT.to_owned(),
+            sender: from.to_owned(),
+            sender_device: a.dev.id.clone(),
+            outgoing: true,
+            ts: now,
+            received_at: now,
+            kind: "text".into(),
+            body: text.to_owned(),
+            // Доставлять некому: заметка сразу «на месте».
+            status: MsgStatus::Delivered as i64,
+            delivered_at: Some(now),
+            read_at: None,
+            lamport,
+            edited_at: None,
+        };
+        self.db().msg_insert(&m)?;
+        self.journal("m", &m.id, serde_json::to_value(&m)?).await?;
+        self.emit_msg(&m);
+        self.emit("chats", json!({}));
+        Ok(self.msg_json(&m))
+    }
+
+    /// «В Избранное»: копия текста сообщения из переписки (файлы и записи о звонках пока нельзя).
+    pub async fn message_save(&mut self, id: &str) -> Result<Value> {
+        let m = self.db().msg_get(id)?.ok_or_else(|| Error::Invalid("нет такого сообщения".into()))?;
+        if m.chat == SAVED_CHAT {
+            return Err(Error::Invalid("сообщение уже в Избранном".into()));
+        }
+        if m.kind != "text" {
+            return Err(Error::Invalid("в Избранное пока можно сохранить только текст".into()));
+        }
+        self.note_add(&m.body, &m.sender).await
     }
 
     /// Ушло по каналу хотя бы одному устройству.
@@ -266,16 +323,19 @@ impl Core {
         Ok(())
     }
 
-    /// Правка своего сообщения — только пока собеседник его не прочитал.
+    /// Правка своего сообщения — только пока собеседник его не прочитал; заметку в «Избранном» — всегда.
     pub async fn message_edit(&mut self, id: &str, text: &str) -> Result<Value> {
         let m = self.db().msg_get(id)?.ok_or_else(|| Error::Invalid("нет такого сообщения".into()))?;
         if !m.outgoing || m.kind != "text" {
             return Err(Error::Invalid("править можно только свои текстовые сообщения".into()));
         }
-        if m.status >= MsgStatus::Read as i64 {
-            return Err(Error::Invalid("сообщение уже прочитано — править нельзя".into()));
+        let saved = m.chat == SAVED_CHAT;
+        if !saved {
+            if m.status >= MsgStatus::Read as i64 {
+                return Err(Error::Invalid("сообщение уже прочитано — править нельзя".into()));
+            }
+            self.contact_for_send(&m.chat)?;
         }
-        self.contact_for_send(&m.chat)?;
         let text = text.trim();
         if text.is_empty() || text.chars().count() > MAX_TEXT {
             return Err(Error::Invalid("недопустимый текст".into()));
@@ -283,9 +343,11 @@ impl Core {
         let at = now_ms();
         self.db().msg_edit(id, text, at)?;
         self.journal("ed", id, json!({"id": id, "text": text, "at": at})).await?;
-        let devices: Vec<String> = self.contacts[&m.chat].trust.devices.iter().map(|d| d.id.clone()).collect();
-        for dev in devices {
-            self.send_reliable(&dev, &m.chat, "edit", json!({"id": id, "text": text, "at": at}), "").await?;
+        if !saved {
+            let devices: Vec<String> = self.contacts[&m.chat].trust.devices.iter().map(|d| d.id.clone()).collect();
+            for dev in devices {
+                self.send_reliable(&dev, &m.chat, "edit", json!({"id": id, "text": text, "at": at}), "").await?;
+            }
         }
         self.emit_msg_id(id);
         Ok(json!({}))

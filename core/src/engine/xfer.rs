@@ -164,6 +164,9 @@ impl Core {
 
     /// Отправить файл: сначала подсчёт SHA-256 (в отдельном потоке), потом сообщение-предложение.
     pub fn file_send(&mut self, chat: &str, path: PathBuf) -> Result<Value> {
+        if chat == crate::store::SAVED_CHAT {
+            return Err(Error::Invalid("файлы в Избранное пока не сохраняются".into()));
+        }
         self.contact_for_send(chat)?;
         let meta = std::fs::metadata(&path).map_err(|_| Error::Invalid("файл не найден".into()))?;
         if !meta.is_file() {

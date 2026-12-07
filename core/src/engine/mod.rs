@@ -540,6 +540,7 @@ impl Core {
             "messages.send" => self.message_send(&s("chat"), &s("text")).await,
             "messages.edit" => self.message_edit(&s("id"), &s("text")).await,
             "messages.delete" => self.message_delete(&s("id"), b["for_all"].as_bool().unwrap_or(false)).await,
+            "messages.save" => self.message_save(&s("id")).await,
             "messages.read" => self.chat_read(&s("chat")).await,
             "files.send" => self.file_send(&s("chat"), PathBuf::from(s("path"))),
             "files.accept" => self.file_accept(&s("id")).await,

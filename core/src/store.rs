@@ -25,6 +25,11 @@ pub struct CleanupPolicy {
 
 const H: i64 = 3_600_000;
 
+/// Чат «Избранное» — заметки для себя. Логин собеседника не может начинаться с `@`, поэтому с чатом
+/// контакта не совпадёт. Сообщения этого чата никуда не отправляются (только на свои устройства
+/// синхронизацией) и автоочисткой не удаляются.
+pub const SAVED_CHAT: &str = "@saved";
+
 /// Состояние сообщения.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(i64)]
@@ -361,19 +366,21 @@ impl Store {
 
     // ---------- автоочистка ----------
 
-    /// Применить политику: удалить истёкшие сообщения и очистить свободные страницы (`VACUUM`).
+    /// Применить политику: удалить истёкшие сообщения (кроме «Избранного») и очистить свободные страницы
+    /// (`VACUUM`).
     /// Возвращает число удалённых сообщений.
     pub fn apply_cleanup(&self, policy: CleanupPolicy, now: i64) -> Result<usize> {
         let mut n = 0;
         if policy.read_after_24h {
-            n += self
-                .conn
-                .execute("DELETE FROM messages WHERE read_at IS NOT NULL AND read_at <= ?1", [now - 24 * H])?;
+            n += self.conn.execute(
+                "DELETE FROM messages WHERE read_at IS NOT NULL AND read_at <= ?1 AND chat != ?2",
+                params![now - 24 * H, SAVED_CHAT],
+            )?;
         }
         if policy.unread_after_72h {
             n += self.conn.execute(
-                "DELETE FROM messages WHERE read_at IS NULL AND COALESCE(delivered_at, CASE WHEN outgoing = 0 THEN received_at END) <= ?1",
-                [now - 72 * H],
+                "DELETE FROM messages WHERE read_at IS NULL AND COALESCE(delivered_at, CASE WHEN outgoing = 0 THEN received_at END) <= ?1 AND chat != ?2",
+                params![now - 72 * H, SAVED_CHAT],
             )?;
         }
         // Записи о принятых конвертах старше 30 дней больше не нужны.

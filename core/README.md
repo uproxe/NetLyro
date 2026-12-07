@@ -31,7 +31,8 @@
 ## Движок и мост для приложения
 
 Движок (`src/engine/`) — один цикл со своим рантаймом в отдельном потоке: он владеет базой, ключами, сессиями
-Olm, соединениями и передачами. Запросы (`state`, `account.create`, `messages.send`, `files.accept`,
+Olm, соединениями и передачами. Запросы (`state`, `account.create`, `messages.send` — в том числе в «Избранное»,
+чат `@saved`, — `messages.save`, `files.accept`,
 `link.start`… — полный список в `engine/mod.rs`) возвращают JSON; события (`message`, `chats`, `file.progress`,
 `peer`, `link.request`…) приходят без запроса.
 

@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
-use crate::store::{MsgStatus, Store};
+use crate::store::{MsgStatus, SAVED_CHAT, Store};
 use crate::trust::ContactTrust;
 
 /// Сообщение в истории.
@@ -452,19 +452,26 @@ impl Db<'_> {
         Ok(ids.len())
     }
 
-    /// Автоочистка по политике (те же правила, что в [`Store::apply_cleanup`]) — со следами в журнале.
+    /// Автоочистка по политике (те же правила, что в [`Store::apply_cleanup`]; «Избранное» не трогает) — со
+    /// следами в журнале.
     pub fn cleanup(&self, read_after_24h: bool, unread_after_72h: bool, now: i64) -> Result<usize> {
         const H: i64 = 3_600_000;
         let mut ids: Vec<String> = vec![];
         if read_after_24h {
-            let mut st = self.c().prepare("SELECT id FROM messages WHERE read_at IS NOT NULL AND read_at <= ?1")?;
-            ids.extend(st.query_map([now - 24 * H], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()));
+            let mut st = self
+                .c()
+                .prepare("SELECT id FROM messages WHERE read_at IS NOT NULL AND read_at <= ?1 AND chat != ?2")?;
+            ids.extend(
+                st.query_map(params![now - 24 * H, SAVED_CHAT], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()),
+            );
         }
         if unread_after_72h {
             let mut st = self.c().prepare(
-                "SELECT id FROM messages WHERE read_at IS NULL AND COALESCE(delivered_at, CASE WHEN outgoing = 0 THEN received_at END) <= ?1",
+                "SELECT id FROM messages WHERE read_at IS NULL AND COALESCE(delivered_at, CASE WHEN outgoing = 0 THEN received_at END) <= ?1 AND chat != ?2",
             )?;
-            ids.extend(st.query_map([now - 72 * H], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()));
+            ids.extend(
+                st.query_map(params![now - 72 * H, SAVED_CHAT], |r| r.get::<_, String>(0))?.filter_map(|r| r.ok()),
+            );
         }
         ids.sort();
         ids.dedup();

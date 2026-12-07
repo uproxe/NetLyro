@@ -1,4 +1,5 @@
-// Переписка с собеседником: сообщения, смайлики, файлы, правка и удаление.
+// Переписка с собеседником: сообщения, смайлики, файлы, правка и удаление. Тот же экран — для «Избранного»
+// (заметки для себя: без звонков, файлов и отметок о доставке).
 
 import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
 import 'package:file_picker/file_picker.dart';
@@ -11,6 +12,7 @@ import '../core/calls.dart';
 import '../core/platform.dart';
 import 'common.dart';
 import 'contacts.dart';
+import 'home.dart' show AppState;
 
 const _imageExt = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'};
 
@@ -36,9 +38,12 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
   bool direct = false;
   bool relay = false;
   Map<String, dynamic>? editing;
+  /// «Избранное»: логин → имя собеседника (для сохранённого из переписки).
+  Map<String, String> names = {};
   late final Debounced markRead = Debounced(_markRead, const Duration(milliseconds: 400));
 
   String get login => widget.login;
+  bool get saved => login == savedChat;
 
   @override
   void initState() {
@@ -115,7 +120,12 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
     try {
       final all = await Engine.I.reqList('contacts.list');
       final c = all.firstWhere((x) => x['login'] == login, orElse: () => {});
-      if (mounted) setState(() => contact = c);
+      if (mounted) {
+        setState(() {
+          contact = c;
+          names = {for (final x in all) '${x['login']}': '${x['name']}'};
+        });
+      }
     } catch (_) {}
   }
 
@@ -233,16 +243,18 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
     final actions = <(IconData, String, String)>[
       if (isCall) (Icons.call, 'Позвонить', 'call'),
       if (isText) (Icons.copy, 'Копировать', 'copy'),
-      if (mine && isText && m['status'] != 'read' && m['status'] != 'failed') (Icons.edit, 'Изменить', 'edit'),
+      if (isText && !saved) (Icons.bookmark_add_outlined, 'В Избранное', 'save'),
+      if (mine && isText && (saved || (m['status'] != 'read' && m['status'] != 'failed')))
+        (Icons.edit, 'Изменить', 'edit'),
       if (f != null && f['state'] == 'done' && '${f['path']}'.isNotEmpty) ...[
         (Icons.open_in_new, 'Открыть', 'open'),
         if (isDesktop) (Icons.folder_open, 'Показать в папке', 'folder'),
       ],
       if (f != null && !['done', 'cancelled', 'rejected', 'elsewhere'].contains(f['state']))
         (Icons.cancel_outlined, 'Отменить передачу', 'cancel'),
-      (Icons.delete_outline, 'Удалить у меня', 'del'),
+      (Icons.delete_outline, saved ? 'Удалить' : 'Удалить у меня', 'del'),
       // Запись о звонке у каждого своя — удалить её у собеседника нельзя.
-      if (mine && !isCall) (Icons.delete_forever_outlined, 'Удалить у всех', 'delall'),
+      if (mine && !isCall && !saved) (Icons.delete_forever_outlined, 'Удалить у всех', 'delall'),
     ];
     String? r;
     if (at != null && isDesktop) {
@@ -270,6 +282,13 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
         _call();
       case 'copy':
         copyText('${m['text']}');
+      case 'save':
+        try {
+          await Engine.I.req('messages.save', {'id': m['id']});
+          toast('Сохранено в Избранное');
+        } catch (e) {
+          showError(e);
+        }
       case 'edit':
         setState(() {
           editing = m;
@@ -301,7 +320,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
             ? 'в сети'
             : 'не в сети — сообщения уйдут, когда появится';
     return Scaffold(
-      appBar: AppBar(
+      appBar: saved ? _savedBar() : AppBar(
         titleSpacing: 0,
         title: InkWell(
           onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ContactScreen(login: login))),
@@ -347,8 +366,18 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
           child: loading
               ? const Center(child: CircularProgressIndicator())
               : msgs.isEmpty
-                  ? const Center(
-                      child: Text('Напишите первое сообщение', style: TextStyle(color: brandMuted)),
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(32),
+                        child: Text(
+                          saved
+                              ? 'Здесь можно хранить заметки, ссылки и важные сообщения из переписки (пункт '
+                                  '«В Избранное» в меню сообщения). Они видны только вам — на всех ваших устройствах.'
+                              : 'Напишите первое сообщение',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: brandMuted),
+                        ),
+                      ),
                     )
                   : ListView.builder(
                       controller: scroll,
@@ -367,7 +396,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
                               padding: const EdgeInsets.symmetric(vertical: 10),
                               child: Text(formatDay(ts), style: const TextStyle(color: brandMuted, fontSize: 12)),
                             ),
-                          _Bubble(m: m, onMenu: (at) => _menu(m, at)),
+                          _Bubble(m: m, saved: saved, from: _from(m), onMenu: (at) => _menu(m, at)),
                         ]);
                       },
                     ),
@@ -418,6 +447,30 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
     );
   }
 
+  /// Заголовок «Избранного»: без собеседника, звонка и состояния связи.
+  PreferredSizeWidget _savedBar() => AppBar(
+        titleSpacing: 0,
+        title: const Row(children: [
+          SavedAvatar(size: 38),
+          SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Избранное'),
+              Text('заметки для себя · на всех ваших устройствах',
+                  style: TextStyle(fontSize: 12, color: brandMuted), overflow: TextOverflow.ellipsis),
+            ]),
+          ),
+        ]),
+      );
+
+  /// «Избранное»: от кого сохранённое из переписки (своё — без подписи).
+  String? _from(Map<String, dynamic> m) {
+    if (!saved) return null;
+    final s = '${m['sender'] ?? ''}';
+    if (s.isEmpty || s == AppState.I.login) return null;
+    return names[s] ?? s;
+  }
+
   Widget _input() {
     return SafeArea(
       top: false,
@@ -437,7 +490,8 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
               }
             },
           ),
-          IconButton(tooltip: 'Файл', icon: const Icon(Icons.attach_file), onPressed: _attach),
+          // Файлы в «Избранное» пока не сохраняются.
+          if (!saved) IconButton(tooltip: 'Файл', icon: const Icon(Icons.attach_file), onPressed: _attach),
           Expanded(
             child: Focus(
               onKeyEvent: (node, ev) {
@@ -461,8 +515,8 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
                 onTap: () {
                   if (emoji) setState(() => emoji = false);
                 },
-                decoration: const InputDecoration(
-                  hintText: 'Сообщение',
+                decoration: InputDecoration(
+                  hintText: saved ? 'Заметка' : 'Сообщение',
                   counterText: '',
                   isDense: true,
                   contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -482,9 +536,13 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.m, required this.onMenu});
+  const _Bubble({required this.m, required this.onMenu, this.saved = false, this.from});
   final Map<String, dynamic> m;
   final void Function(Offset? at) onMenu;
+  /// В «Избранном» нет отметок о доставке.
+  final bool saved;
+  /// Сохранено из переписки — чьё это сообщение.
+  final String? from;
 
   @override
   Widget build(BuildContext context) {
@@ -494,7 +552,7 @@ class _Bubble extends StatelessWidget {
     final meta = Row(mainAxisSize: MainAxisSize.min, children: [
       if (m['edited'] == true) const Text('изменено · ', style: TextStyle(fontSize: 11, color: brandMuted)),
       Text(formatClock(ts), style: const TextStyle(fontSize: 11, color: brandMuted)),
-      if (mine && m['kind'] != 'call') ...[const SizedBox(width: 4), statusIcon('${m['status']}', size: 14)],
+      if (mine && !saved && m['kind'] != 'call') ...[const SizedBox(width: 4), statusIcon('${m['status']}', size: 14)],
     ]);
     final body = switch (m['kind']) {
       'file' => _FileBody(f: (m['file'] as Map).cast<String, dynamic>(), mine: mine),
@@ -507,7 +565,7 @@ class _Bubble extends StatelessWidget {
         onLongPress: () => onMenu(null),
         onSecondaryTapDown: (d) => onMenu(d.globalPosition),
         child: Tooltip(
-          message: mine ? statusText('${m['status']}') : '',
+          message: mine && !saved ? statusText('${m['status']}') : '',
           waitDuration: const Duration(milliseconds: 800),
           child: Container(
             constraints: BoxConstraints(maxWidth: maxW),
@@ -523,6 +581,15 @@ class _Bubble extends StatelessWidget {
               ),
             ),
             child: Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
+              if (from != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: Text('от $from',
+                        style: const TextStyle(fontSize: 12, color: brandAccent, fontWeight: FontWeight.w600)),
+                  ),
+                ),
               Align(alignment: Alignment.centerLeft, child: body),
               const SizedBox(height: 2),
               meta,
