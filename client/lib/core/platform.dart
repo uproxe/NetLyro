@@ -12,6 +12,7 @@ String platformName() {
   if (Platform.isAndroid) return 'android';
   if (Platform.isWindows) return 'windows';
   if (Platform.isMacOS) return 'macos';
+  if (Platform.isIOS) return 'ios';
   return 'linux';
 }
 
@@ -19,6 +20,7 @@ String platformTitle(String p) => switch (p) {
       'android' => 'Android',
       'windows' => 'Windows',
       'macos' => 'macOS',
+      'ios' => 'iOS',
       'linux' => 'Linux',
       _ => p,
     };
@@ -65,6 +67,10 @@ Future<String> defaultDownloadDir() async {
     base ??= await getApplicationDocumentsDirectory();
     return '${base.path}/Download';
   }
+  if (Platform.isIOS) {
+    // папка приложения в «Файлах» (UIFileSharingEnabled): «На iPhone» → NetLyro
+    return (await getApplicationDocumentsDirectory()).path;
+  }
   base = await getDownloadsDirectory();
   base ??= await getApplicationDocumentsDirectory();
   return '${base.path}${Platform.pathSeparator}NetLyro';
@@ -72,6 +78,7 @@ Future<String> defaultDownloadDir() async {
 
 String deviceName() {
   if (Platform.isAndroid) return 'Android';
+  if (Platform.isIOS) return 'iPhone';
   try {
     final h = Platform.localHostname;
     if (h.isNotEmpty) return h;

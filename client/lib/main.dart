@@ -1,6 +1,7 @@
 // NetLyro — приватный мессенджер. Интерфейс на Flutter; всё остальное (шифрование, база,
 // соединения, файлы) — в движке на Rust (core/), с которым приложение общается через dart:ffi.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'core/audio.dart';
 import 'core/bridge.dart';
 import 'core/calls.dart';
+import 'core/desktop_entry.dart';
 import 'core/platform.dart';
 import 'core/rtc.dart';
 import 'ui/call.dart';
@@ -76,6 +78,7 @@ class _StartGateState extends State<StartGate> {
       }
       setState(() => phase = _Phase.loading);
       await initWebRtc(data); // настройки звука — до первого соединения
+      unawaited(ensureLinuxDesktopEntry());
       Engine.I.rtc ??= RtcHost(Engine.I);
       if (Platform.isAndroid) {
         await _start({'type': 'provided', 'value': await androidDbKey()});

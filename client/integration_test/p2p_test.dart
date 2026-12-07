@@ -4,12 +4,13 @@
 // Параметры — через --dart-define: SERVER, FP, READY (файл-сигнал «bob готов»), EXPECT_SHA (SHA-256
 // файла, который пришлёт собеседник), RESULT (куда записать итог), NETLYRO_FFI (путь к библиотеке),
 // CALL=false — без звонка (на машинах сборки Windows и macOS нет звуковых устройств). Путь без «/» в начале —
-// внутри временной папки приложения (на Android файлы забираются через `adb shell run-as`).
+// внутри временной папки приложения (на Android и iOS ход и итог испытания идут в журнал flutter test).
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:integration_test/integration_test.dart';
@@ -32,7 +33,7 @@ void step(String s) {
   final line = '${DateTime.now().toIso8601String()} $s\n';
   stderr.write(line);
   // на Android stderr приложения не виден — ход испытания идёт в журнал flutter test через print
-  if (Platform.isAndroid) print('NETLYRO-STEP $s'); // ignore: avoid_print
+  if (Platform.isAndroid || Platform.isIOS) print('NETLYRO-STEP $s'); // ignore: avoid_print
   if (stepsFile.isNotEmpty) hostFile(stepsFile).writeAsStringSync(line, mode: FileMode.append, flush: true);
 }
 
@@ -46,15 +47,8 @@ Future<T> waitFor<T>(String what, Future<T?> Function() f, {Duration limit = con
   throw TimeoutException('не дождался: $what');
 }
 
-Future<String> sha256(String path) async {
-  if (Platform.isWindows) {
-    // certutil: вторая строка — хеш (в старых версиях — с пробелами между байтами)
-    final r = await Process.run('certutil', ['-hashfile', path, 'SHA256']);
-    return '${r.stdout}'.split('\n')[1].replaceAll(' ', '').trim().toLowerCase();
-  }
-  final r = Platform.isMacOS ? await Process.run('shasum', ['-a', '256', path]) : await Process.run('sha256sum', [path]);
-  return '${r.stdout}'.split(' ').first.trim();
-}
+Future<String> sha256(String path) async =>
+    (await crypto.sha256.bind(File(path).openRead()).first).toString();
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();

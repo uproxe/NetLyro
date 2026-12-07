@@ -1,7 +1,7 @@
 name: netlyro
 description: "NetLyro — приватный мессенджер: сообщения и файлы напрямую между устройствами."
 publish_to: none
-version: 1.0.0+10
+version: 1.1.0+11
 
 environment:
   sdk: ">=3.13.0 <4.0.0"
@@ -31,6 +31,8 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
   flutter_launcher_icons: ^0.14.0
+  # SHA-256 принятого файла в сквозной проверке (на iOS сторонние программы вроде sha256sum запускать нельзя)
+  crypto: ^3.0.0
 
 flutter:
   uses-material-design: true

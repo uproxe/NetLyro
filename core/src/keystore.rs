@@ -1,7 +1,7 @@
 //! Защита ключа локальной базы средствами ОС.
 //!
 //! - Windows — DPAPI (ключ расшифровывается только под этим пользователем Windows);
-//! - macOS — связка ключей (Keychain);
+//! - macOS и iOS — связка ключей (Keychain);
 //! - Linux — Secret Service (GNOME Keyring, KWallet); если его нет — пароль при запуске + Argon2id;
 //! - Android — неизвлекаемый ключ Android Keystore (обёртка на стороне Kotlin), сюда приходит готовый ключ.
 
@@ -48,7 +48,7 @@ pub fn platform_default(dir: &Path, profile: &str) -> Option<Box<dyn KeyProtecto
         let _ = profile;
         Some(Box::new(windows::Dpapi::new(dir.join(format!("{profile}.key.dpapi")))))
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         let _ = dir;
         Some(Box::new(macos::Keychain::new(profile)))
@@ -58,7 +58,7 @@ pub fn platform_default(dir: &Path, profile: &str) -> Option<Box<dyn KeyProtecto
         let _ = dir;
         linux::SecretService::available().then(|| Box::new(linux::SecretService::new(profile)) as Box<dyn KeyProtector>)
     }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios", target_os = "linux")))]
     {
         let _ = (dir, profile);
         None
@@ -372,9 +372,9 @@ pub mod windows {
     }
 }
 
-// ---------- macOS: связка ключей ----------
+// ---------- macOS и iOS: связка ключей ----------
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod macos {
     use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
     use zeroize::Zeroizing;
@@ -397,7 +397,7 @@ pub mod macos {
 
     impl KeyProtector for Keychain {
         fn name(&self) -> &'static str {
-            "связка ключей macOS"
+            if cfg!(target_os = "ios") { "связка ключей iOS" } else { "связка ключей macOS" }
         }
         fn store(&self, key: &[u8; 32]) -> Result<()> {
             set_generic_password(SERVICE, &self.account, key).map_err(|e| Error::Keystore(format!("Keychain: {e}")))

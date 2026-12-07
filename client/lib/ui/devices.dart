@@ -103,7 +103,7 @@ class _DevicesPageState extends State<DevicesPage> with EngineEvents {
           for (final d in devices)
             ListTile(
               leading: Icon(
-                d['platform'] == 'android' ? Icons.smartphone : Icons.computer,
+                d['platform'] == 'android' || d['platform'] == 'ios' ? Icons.smartphone : Icons.computer,
                 color: d['online'] == true || d['current'] == true ? brandAccent : brandMuted,
               ),
               title: Text('${d['name']}'),
