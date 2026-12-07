@@ -449,7 +449,8 @@ l = load("5-alice2-link.json")
 if l:
     print(f"\nСценарий 5 — второе устройство: привязка за {l['link_seconds']:.1f} с, контакты из состояния аккаунта: "
           f"{'да' if l['contacts_synced'] else 'нет'}, история от первого устройства: {l['history']} сообщений "
-          f"за {l['history_seconds']:.1f} с.")
+          f"за {l['history_seconds']:.1f} с, заметок Избранного: {l.get('notes', 0)}"
+          f"{' (с правкой)' if l.get('notes_edited') else ''}.")
 calls = [("6а. Звонок напрямую, у собеседника два устройства", "6a-bob.json"), ("6б. Звонок через TURN", "6b-gina.json"),
          ("6в. Звонок, у собеседника на 5 с пропала сеть", "6c-erin.json"), ("6г. Отказ", "6d-carol.json")]
 if any(load(f) for _, f in calls):
