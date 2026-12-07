@@ -323,6 +323,11 @@ fn движок_без_аккаунта() {
         );
         assert!(h.request("messages.save", json!({"id": "нет"})).await.is_err());
         assert!(h.request("files.send", json!({"chat": SAVED_CHAT, "path": "/etc/hostname"})).await.is_err());
+        let st = h.request("storage.info", json!({})).await.unwrap();
+        assert_eq!(st["saved_files"], 0);
+        assert_eq!(st["auto"], true, "автоскачивание Избранного включено сразу");
+        assert_eq!(h.request("settings.get", json!({})).await.unwrap()["saved_auto"], true);
+        assert!(h.request("avatars.get", json!({"login": "bob"})).await.is_err(), "нет аккаунта");
         assert!(h.request("нет.такого", json!({})).await.is_err());
         let s = h.request("settings.get", json!({})).await.unwrap();
         assert!(s["download_dir"].as_str().unwrap().ends_with("downloads"));

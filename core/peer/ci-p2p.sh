@@ -242,15 +242,19 @@ scenario_direct() {
 }
 
 scenario_devices() {
-  log "Сценарий 5: второе устройство alice — привязка, контакты, история и Избранное от своего устройства, переписка с двух устройств"
+  log "Сценарий 5: второе устройство alice — привязка, контакты, история, Избранное (заметки и файл) и аватарка от своего устройства, переписка с двух устройств"
   local q=$NL/link.qr c=$NL/link.code stop=$NL/link.stop
   rm -f "$q" "$c" "$stop"
+  # Файл для Избранного (3 МБ) и «аватарка» (для ядра достаточно заголовка JPEG).
+  head -c 3145728 /dev/urandom > "$NL/saved.bin"
+  { printf '\xff\xd8\xff\xe0'; head -c 20000 /dev/urandom; } > "$NL/avatar.jpg"
   # Первое устройство подтверждает новое и остаётся в сети, пока новое не получит историю.
-  # Перед этим оно пишет три заметки в Избранное (первую правит) и сохраняет туда одно сообщение переписки.
+  # Перед этим оно пишет три заметки в Избранное (первую правит), сохраняет туда одно сообщение переписки,
+  # кладёт файл и ставит аватарку.
   run_peer pubA alice bob "$RESULTS/5-alice-approve.json" --approve-qr "$q" --approve-code "$c" --stop-file "$stop" \
-    --notes 3 & local a=$!
+    --notes 3 --saved-file "$NL/saved.bin" --avatar "$NL/avatar.jpg" & local a=$!
   ip netns exec pubA "$PEER" link --server 11.0.0.1:8443 --fp "$FP" --data "$NL/u/alice2" --login alice \
-    --password "$PASS" --name alice2 --qr-file "$q" --code-file "$c" --peer bob --expect-history 21 --expect-notes 4 --timeout 300 \
+    --password "$PASS" --name alice2 --qr-file "$q" --code-file "$c" --peer bob --expect-history 21 --expect-notes 4 --expect-saved-files 1 --expect-own-avatar --timeout 300 \
     --report "$RESULTS/5-alice2-link.json" >"$RESULTS/5-alice2-link.json.out" 2>"$RESULTS/5-alice2-link.json.log" & local n=$!
   if ! wait $n; then
     touch "$stop"; wait $a || true
@@ -259,17 +263,26 @@ scenario_devices() {
   fi
   touch "$stop"
   wait $a || { show alice "$RESULTS/5-alice-approve.json"; fail "первое устройство не завершило подтверждение"; }
-  python3 - "$RESULTS/5-alice2-link.json" <<'PY'
-import json, sys
+  python3 - "$RESULTS/5-alice2-link.json" "$RESULTS/5-alice-approve.json" "$NL/saved.bin" <<'PY'
+import hashlib, json, sys
 r = json.load(open(sys.argv[1]))
+first = json.load(open(sys.argv[2]))
 assert r["linked"] and r["contacts_synced"] and r["history"] >= 21, r
 assert r["notes"] >= 4 and r["notes_edited"], r
+# Файл Избранного скачан со своего устройства и расшифровывается в исходный.
+sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+assert r["saved_files"] >= 1 and r["saved_export"], r
+assert sha(r["saved_export"]) == sha(sys.argv[3]), "файл Избранного не совпал с исходным"
+# Своя аватарка — та же, что поставлена на первом устройстве.
+assert first["avatar"] and r["own_avatar"] == first["avatar"], (first.get("avatar"), r.get("own_avatar"))
+print("Избранное: файл 3 МБ скачан со своего устройства и совпал с исходным; аватарка пришла журналом")
 print(f"привязка за {r['link_seconds']:.1f} с, контакты получены, история: {r['history']} сообщений за {r['history_seconds']:.1f} с")
 PY
   # Переписка: bob пишет обоим устройствам alice, alice2 отвечает, первое устройство видит ответ синхронизацией.
   local s2=$NL/phase5.stop
   rm -f "$s2"
-  run_peer pubB bob alice "$RESULTS/5-bob.json" --send-messages 5 --tag B5 --expect-messages 3 --expect-tag A3 --stop-file "$s2" & local b=$!
+  run_peer pubB bob alice "$RESULTS/5-bob.json" --send-messages 5 --tag B5 --expect-messages 3 --expect-tag A3 --stop-file "$s2" \
+    --expect-peer-avatar & local b=$!
   run_peer pubA alice2 bob "$RESULTS/5-alice2.json" --send-messages 3 --tag A3 --expect-messages 5 --expect-tag B5 --stop-file "$s2" & local n2=$!
   run_peer pubA alice bob "$RESULTS/5-alice.json" --expect-messages 5 --expect-tag B5 --expect-own 3 --own-tag A3 & local a2=$!
   if ! wait $a2; then
@@ -279,6 +292,12 @@ PY
   fi
   touch "$s2"
   wait_pair $b $n2 bob "$RESULTS/5-bob.json" alice2 "$RESULTS/5-alice2.json"
+  python3 - "$RESULTS/5-bob.json" "$RESULTS/5-alice-approve.json" <<'PY'
+import json, sys
+b, a = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+assert b["peer_avatar"] and b["peer_avatar"] == a["avatar"], (b.get("peer_avatar"), a.get("avatar"))
+print("аватарка alice дошла до bob напрямую, без сервера")
+PY
   echo "переписка с двух устройств: bob → оба устройства alice, alice2 → bob, alice видит ответ alice2"
 }
 

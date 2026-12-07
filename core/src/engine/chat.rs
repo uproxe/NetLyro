@@ -43,6 +43,13 @@ impl Core {
                 "path": row.as_ref().map(|r| r.path.clone()).unwrap_or_default(),
                 "error": row.as_ref().map(|r| r.error.clone()).unwrap_or_default(),
             });
+            if m.chat == SAVED_CHAT {
+                // Путь к зашифрованной копии интерфейсу ни к чему — открывается через `files.export`.
+                v["file"]["path"] = json!("");
+                if let Some(r) = &row {
+                    self.saved_file_json(r, &mut v["file"]);
+                }
+            }
         } else if m.kind == "call" {
             v["call"] = serde_json::from_str(&m.body).unwrap_or_default();
         } else {
@@ -206,16 +213,30 @@ impl Core {
         Ok(self.msg_json(&m))
     }
 
-    /// «В Избранное»: копия текста сообщения из переписки (файлы и записи о звонках пока нельзя).
+    /// «В Избранное»: копия текста сообщения из переписки или копия файла с этого устройства (записи о
+    /// звонках — нельзя).
     pub async fn message_save(&mut self, id: &str) -> Result<Value> {
         let m = self.db().msg_get(id)?.ok_or_else(|| Error::Invalid("нет такого сообщения".into()))?;
         if m.chat == SAVED_CHAT {
             return Err(Error::Invalid("сообщение уже в Избранном".into()));
         }
-        if m.kind != "text" {
-            return Err(Error::Invalid("в Избранное пока можно сохранить только текст".into()));
+        match m.kind.as_str() {
+            "text" => self.note_add(&m.body, &m.sender).await,
+            "file" => {
+                let meta: Value = serde_json::from_str(&m.body).unwrap_or_default();
+                let path = self
+                    .db()
+                    .file_get(meta["id"].as_str().unwrap_or_default())?
+                    .filter(|r| r.outgoing || r.state == "done")
+                    .map(|r| std::path::PathBuf::from(r.path))
+                    .filter(|p| p.is_file())
+                    .ok_or_else(|| {
+                        Error::Invalid("сначала скачайте файл — в Избранное кладётся копия с этого устройства".into())
+                    })?;
+                self.saved_add(path, m.sender.clone())
+            }
+            _ => Err(Error::Invalid("это сообщение в Избранное не сохранить".into())),
         }
-        self.note_add(&m.body, &m.sender).await
     }
 
     /// Ушло по каналу хотя бы одному устройству.

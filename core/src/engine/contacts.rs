@@ -143,6 +143,7 @@ impl Core {
             "key_changed": c.trust.pending_key.is_some(),
             "devices": c.trust.devices.len(),
             "online": online,
+            "avatar": self.avatar_id(&c.trust.login),
         })
     }
 
@@ -205,6 +206,7 @@ impl Core {
         let Some(c) = self.contacts.remove(login) else { return Ok(json!({})) };
         self.by_user.remove(&c.user_id);
         self.db().contact_delete(login)?;
+        self.avatar_forget(login);
         for d in &c.trust.devices {
             self.forget_device(&d.id).await;
         }

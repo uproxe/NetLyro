@@ -616,6 +616,8 @@ impl Core {
         self.flush_pending(dev).await?;
         if own {
             self.sync_hello(dev).await?;
+        } else if let Err(e) = self.avatar_hello(dev).await {
+            tracing_log(&format!("аватарка для {dev}: {e}"));
         }
         self.files_on_connect(dev).await?;
         Ok(())
@@ -645,6 +647,8 @@ impl Core {
             "delete" if !own => self.recv_delete(owner, &b)?,
             "hello" => {}
             k if k.starts_with("file.") && !own => self.recv_file_control(dev, owner, k, &b).await?,
+            k if k.starts_with("file.") && own => self.recv_saved_control(dev, k, &b).await?,
+            k if k.starts_with("profile") && !own => self.recv_profile(dev, owner, k, &b).await?,
             "sync.hello" if own => self.recv_sync_hello(dev, &b).await?,
             "sync.events" if own => self.recv_sync_events(dev, &b).await?,
             other => tracing_log(&format!("конверт {other} от {owner}/{dev} пропущен")),

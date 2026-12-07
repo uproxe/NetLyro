@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use netlyro_core::engine::{self, Config, EngineHandle, KeySource, Output};
 use netlyro_core::files::CHUNK_SIZE;
 use netlyro_core::store::SAVED_CHAT as SAVED;
+use netlyro_core::util::b64;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
@@ -34,6 +35,9 @@ pub struct Report {
     pub approved_device: bool,
     /// Заметок в «Избранном» (записанных этим запуском, включая сохранённое из переписки).
     pub notes: u32,
+    /// Отпечаток своей аватарки и аватарки собеседника (пустой — нет).
+    pub avatar: String,
+    pub peer_avatar: String,
     pub calls: Vec<CallReport>,
     pub seconds: f64,
 }
@@ -82,6 +86,12 @@ pub struct Opts {
     pub expect_file: bool,
     /// Записать столько заметок в «Избранное» (первую — изменить) и сохранить туда одно сообщение переписки.
     pub notes: u32,
+    /// Положить этот файл в «Избранное».
+    pub saved_file: Option<PathBuf>,
+    /// Поставить себе аватарку из этого файла.
+    pub avatar: Option<PathBuf>,
+    /// Дождаться аватарки собеседника.
+    pub expect_peer_avatar: bool,
     pub approve_qr: Option<PathBuf>,
     pub approve_code: Option<PathBuf>,
     pub stop_file: Option<PathBuf>,
@@ -288,6 +298,26 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
         marks.insert("notes".into(), true);
         save_marks(data, &marks)?;
     }
+    if let Some(p) = &o.avatar
+        && !marks.get("avatar").copied().unwrap_or(false)
+    {
+        let img = std::fs::read(p).map_err(|e| format!("аватарка {}: {e}", p.display()))?;
+        c.req("profile.avatar", json!({"data": b64(img)})).await?;
+        marks.insert("avatar".into(), true);
+        save_marks(data, &marks)?;
+        log("аватарка поставлена");
+    }
+    let st = c.req("state", json!({})).await?;
+    rep.avatar = st["account"]["avatar"].as_str().unwrap_or_default().to_owned();
+    if let Some(p) = &o.saved_file {
+        let key = format!("saved:{}", p.display());
+        if !marks.get(&key).copied().unwrap_or(false) {
+            c.req("files.send", json!({"chat": SAVED, "path": p.display().to_string()})).await?;
+            marks.insert(key, true);
+            save_marks(data, &marks)?;
+            log(format!("файл {} кладётся в Избранное", p.display()));
+        }
+    }
     if let Some(p) = &o.send_file {
         let key = format!("file:{}", p.display());
         if !marks.get(&key).copied().unwrap_or(false) {
@@ -433,11 +463,27 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
             }
         }
 
+        if o.expect_peer_avatar && rep.peer_avatar.is_empty() {
+            let cs = c.req("contacts.list", json!({})).await?;
+            rep.peer_avatar = cs
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|x| x["login"] == o.peer.as_str())
+                .and_then(|x| x["avatar"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            if !rep.peer_avatar.is_empty() {
+                log(format!("аватарка {} получена", o.peer));
+            }
+        }
+
         let calls_ok =
             rep.calls.iter().filter(|r| o.expect_call_result.is_empty() || r.result == o.expect_call_result).count()
                 as u32
                 >= o.expect_calls;
         let finished = calls_ok
+            && (!o.expect_peer_avatar || !rep.peer_avatar.is_empty())
             && rep.messages_delivered >= o.send_messages
             && rep.messages_received >= o.expect_messages
             && rep.own_from_other_device >= o.expect_own
@@ -579,6 +625,11 @@ pub struct LinkReport {
     /// Заметок «Избранного», пришедших от своего устройства, и есть ли среди них изменённая.
     pub notes: u32,
     pub notes_edited: bool,
+    /// Файлов «Избранного», скачанных со своего устройства, и куда расшифрован первый.
+    pub saved_files: u32,
+    pub saved_export: String,
+    /// Отпечаток своей аватарки, пришедшей от своего устройства.
+    pub own_avatar: String,
     pub link_seconds: f64,
     pub history_seconds: f64,
     pub connections: Vec<ConnReport>,
@@ -596,6 +647,10 @@ pub struct LinkOpts {
     pub expect_history: u32,
     /// Сколько заметок «Избранного» должно прийти (одна из них — изменённая).
     pub expect_notes: u32,
+    /// Сколько файлов «Избранного» должно скачаться со своего устройства (первый — расшифровать в загрузки).
+    pub expect_saved_files: u32,
+    /// Дождаться своей аватарки от своего устройства.
+    pub expect_own_avatar: bool,
     pub timeout: Duration,
 }
 
@@ -650,6 +705,7 @@ async fn link_inner(c: &mut Client, o: &LinkOpts, rep: &mut LinkReport, started:
 
     // Контакты — из зашифрованного состояния аккаунта на сервере; история — от своих устройств.
     let t0 = Instant::now();
+    let mut export_asked = false;
     while Instant::now() < deadline {
         if !rep.contacts_synced {
             let cs = c.req("contacts.list", json!({})).await?;
@@ -663,7 +719,25 @@ async fn link_inner(c: &mut Client, o: &LinkOpts, rep: &mut LinkReport, started:
             rep.notes = notes.len() as u32;
             rep.notes_edited = notes.iter().any(|m| m["edited"] == true && m["text"] == "заметка 1 (изменена)");
             let notes_ok = o.expect_notes == 0 || (rep.notes >= o.expect_notes && rep.notes_edited);
-            if rep.history >= o.expect_history && notes_ok {
+            // Файлы «Избранного»: скачались со своего устройства сами (автоскачивание включено сразу).
+            let done: Vec<String> = notes
+                .iter()
+                .filter(|m| m["kind"] == "file" && m["file"]["state"] == "done")
+                .filter_map(|m| m["file"]["id"].as_str().map(str::to_owned))
+                .collect();
+            rep.saved_files = done.len() as u32;
+            if o.expect_saved_files > 0 && rep.saved_files >= o.expect_saved_files && !export_asked {
+                log(format!("файлов Избранного скачано: {}, расшифровываю первый", rep.saved_files));
+                c.req("files.export", json!({"id": done[0], "purpose": "save"})).await?;
+                export_asked = true;
+            }
+            let saved_ok = o.expect_saved_files == 0 || !rep.saved_export.is_empty();
+            if o.expect_own_avatar && rep.own_avatar.is_empty() {
+                let st = c.req("state", json!({})).await?;
+                rep.own_avatar = st["account"]["avatar"].as_str().unwrap_or_default().to_owned();
+            }
+            let avatar_ok = !o.expect_own_avatar || !rep.own_avatar.is_empty();
+            if rep.history >= o.expect_history && notes_ok && saved_ok && avatar_ok {
                 rep.history_seconds = t0.elapsed().as_secs_f64();
                 log(format!("история получена: {} сообщений за {:.1} с", rep.history, rep.history_seconds));
                 // Даём подтвердить последнюю пачку.
@@ -672,11 +746,26 @@ async fn link_inner(c: &mut Client, o: &LinkOpts, rep: &mut LinkReport, started:
                 return Ok(());
             }
         }
-        while c.next(Duration::from_millis(300)).await.is_some() {}
+        while let Some(ev) = c.next(Duration::from_millis(300)).await {
+            match ev["e"].as_str().unwrap_or_default() {
+                "file.exported" => rep.saved_export = ev["path"].as_str().unwrap_or_default().to_owned(),
+                "file.error" => return Err(format!("файл Избранного: {}", ev["message"])),
+                _ => {}
+            }
+        }
     }
     Err(format!(
-        "тайм-аут: контакты {}, история {} из {}, заметки {} из {} (изменённая: {})",
-        rep.contacts_synced, rep.history, o.expect_history, rep.notes, o.expect_notes, rep.notes_edited
+        "тайм-аут: контакты {}, история {} из {}, заметки {} из {} (изменённая: {}), файлов Избранного {} из {}, \
+         своя аватарка: {}",
+        rep.contacts_synced,
+        rep.history,
+        o.expect_history,
+        rep.notes,
+        o.expect_notes,
+        rep.notes_edited,
+        rep.saved_files,
+        o.expect_saved_files,
+        if rep.own_avatar.is_empty() { "нет" } else { "есть" }
     ))
 }
 

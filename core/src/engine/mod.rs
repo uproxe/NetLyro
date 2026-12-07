@@ -14,6 +14,8 @@ pub mod host;
 mod link;
 mod net;
 mod peers;
+mod profile;
+mod saved;
 mod sync;
 mod xfer;
 
@@ -85,13 +87,46 @@ pub(crate) enum Input {
 }
 
 pub(crate) enum Internal {
-    WsReady { ws: Ws, auth: Value, events: mpsc::Receiver<Value> },
+    WsReady {
+        ws: Ws,
+        auth: Value,
+        events: mpsc::Receiver<Value>,
+    },
     WsFailed(Error),
-    FilePrepared { chat: String, path: PathBuf, result: Box<Result<crate::transfer::OutgoingFile>> },
-    FileSendEnded { id: String, dev: String, result: std::result::Result<u64, String> },
-    FileSendProgress { id: String, bytes: u64 },
-    IncomingOpened { id: String, result: Box<Result<crate::transfer::IncomingFile>> },
-    IncomingFinished { id: String, dev: String, result: Result<PathBuf> },
+    FilePrepared {
+        chat: String,
+        path: PathBuf,
+        result: Box<Result<crate::transfer::OutgoingFile>>,
+    },
+    FileSendEnded {
+        id: String,
+        dev: String,
+        result: std::result::Result<u64, String>,
+    },
+    FileSendProgress {
+        id: String,
+        bytes: u64,
+    },
+    IncomingOpened {
+        id: String,
+        result: Box<Result<crate::transfer::IncomingFile>>,
+    },
+    IncomingFinished {
+        id: String,
+        dev: String,
+        result: Result<PathBuf>,
+    },
+    /// Файл положен в хранилище «Избранного».
+    SavedStored {
+        sender: String,
+        result: Box<Result<crate::files::FileOffer>>,
+    },
+    /// Копия «Избранного» расшифрована (открыть или сохранить).
+    SavedExported {
+        id: String,
+        purpose: String,
+        result: Box<Result<PathBuf>>,
+    },
 }
 
 /// Ручка движка. Клонируется.
@@ -191,19 +226,35 @@ pub(crate) struct Core {
     pub need_password: bool,
 }
 
-/// Настройки, общие для устройств аккаунта (автоочистка) и свои (папка загрузок).
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+/// Настройки, общие для устройств аккаунта (автоочистка) и свои (папка загрузок, автоскачивание файлов
+/// «Избранного»).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     #[serde(default)]
     pub cleanup: CleanupPolicy,
     #[serde(default)]
     pub download_dir: String,
+    /// Файлы «Избранного» с других своих устройств скачиваются сами.
+    #[serde(default = "yes")]
+    pub saved_auto: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { cleanup: CleanupPolicy::default(), download_dir: String::new(), saved_auto: true }
+    }
 }
 
 /// Запустить движок в отдельном потоке со своим рантаймом tokio. Можно вызывать откуда угодно:
 /// из приложения (через FFI), из теста или из другого рантайма.
 pub fn start(cfg: Config, host: Arc<dyn RtcHost>, out: Arc<dyn Output>) -> Result<EngineHandle> {
     std::fs::create_dir_all(&cfg.data_dir)?;
+    // Расшифрованные для открытия копии «Избранного» — только на время работы.
+    let _ = std::fs::remove_dir_all(cfg.data_dir.join("open"));
     let key = open_key(&cfg)?;
     let store = Store::open(&cfg.data_dir.join("netlyro.db"), &key)?;
     let (tx, rx) = mpsc::unbounded_channel();
@@ -468,11 +519,18 @@ impl Core {
             Internal::FilePrepared { chat, path, result } => self.file_prepared(&chat, path, *result).await,
             Internal::FileSendEnded { id, dev, result } => self.file_send_ended(&id, &dev, result).await,
             Internal::FileSendProgress { id, bytes } => {
-                self.file_progress(&id, bytes, false);
+                if !self.saved_serving(&id) {
+                    self.file_progress(&id, bytes, false);
+                }
                 Ok(())
             }
             Internal::IncomingOpened { id, result } => self.file_opened(&id, *result).await,
             Internal::IncomingFinished { id, dev, result } => self.file_finished(&id, &dev, result).await,
+            Internal::SavedStored { sender, result } => self.saved_stored(&sender, *result).await,
+            Internal::SavedExported { id, purpose, result } => {
+                self.saved_exported(&id, &purpose, *result);
+                Ok(())
+            }
         }
     }
 
@@ -546,6 +604,12 @@ impl Core {
             "files.accept" => self.file_accept(&s("id")).await,
             "files.reject" => self.file_reject(&s("id")).await,
             "files.cancel" => self.file_cancel(&s("id")).await,
+            "profile.avatar" => self.avatar_set(&s("data")).await,
+            "avatars.get" => self.avatar_json(&s("login")),
+            "files.drop_local" => self.saved_drop(&s("id"), b["force"].as_bool().unwrap_or(false)).await,
+            "files.export" => self.saved_export(&s("id"), &s("purpose")),
+            "storage.info" => self.storage_info(),
+            "storage.clear" => self.storage_clear(b["unique"].as_bool().unwrap_or(false)).await,
             "devices.list" => self.devices_list().await,
             "devices.revoke" => self.device_revoke(&s("id")).await,
             "devices.rename_self" => Ok(json!({})),
@@ -575,7 +639,7 @@ impl Core {
     fn state_json(&self) -> Value {
         let a = self.acct.as_ref().map(|a| {
             json!({"login": a.login, "user_id": a.user_id, "device_id": a.dev.id, "server": a.server_addr,
-                   "fingerprint": a.dev.fingerprint()})
+                   "fingerprint": a.dev.fingerprint(), "avatar": self.avatar_id(&a.login)})
         });
         json!({
             "account": a,
@@ -595,6 +659,10 @@ impl Core {
         if let Some(d) = b["download_dir"].as_str().filter(|d| !d.is_empty()) {
             std::fs::create_dir_all(d)?;
             self.settings.download_dir = d.to_owned();
+        }
+        if let Some(v) = b["saved_auto"].as_bool() {
+            self.settings.saved_auto = v;
+            self.xfer.saved_check = None;
         }
         self.save_settings()?;
         Ok(serde_json::to_value(&self.settings)?)

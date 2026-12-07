@@ -342,6 +342,11 @@ impl Db<'_> {
         Ok(out)
     }
 
+    /// События вида `kind` старше `before` (их заменило более новое — например, своя аватарка).
+    pub fn journal_prune_kind(&self, kind: &str, before: i64) -> Result<usize> {
+        Ok(self.c().execute("DELETE FROM journal WHERE kind = ?1 AND at < ?2", params![kind, before])?)
+    }
+
     /// Удаления старше срока хранения отметок «удалено» (90 дней) больше не нужны.
     pub fn journal_prune(&self, before: i64) -> Result<usize> {
         Ok(self.c().execute("DELETE FROM journal WHERE kind = 'del' AND at < ?1", [before])?)
@@ -400,6 +405,19 @@ impl Db<'_> {
                 file_row,
             )
             .optional()?)
+    }
+
+    /// Файлы одного чата (для «Избранного»).
+    pub fn files_in_chat(&self, chat: &str) -> Result<Vec<FileRow>> {
+        let mut st = self.c().prepare(
+            "SELECT id, chat, msg_id, outgoing, offer, peer, path, stamp, state, bytes, error, updated_at FROM files WHERE chat = ?1",
+        )?;
+        Ok(st.query_map([chat], file_row)?.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn file_del(&self, id: &str) -> Result<()> {
+        self.c().execute("DELETE FROM files WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     pub fn files_by_state(&self, states: &[&str]) -> Result<Vec<FileRow>> {
