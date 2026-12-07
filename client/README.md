@@ -52,6 +52,7 @@
 | Debian 13+, Ubuntu 24.04+ | `netlyro_…_amd64.deb` — программа в `/opt/netlyro`, ярлык в меню; зависимости — прямые библиотеки программы (`dpkg-shlibdeps`) |
 | Linux x64 | `NetLyro-…-linux-x64.tar.gz` — распаковать и запустить `NetLyro/netlyro` |
 | macOS 10.15+ (Apple Silicon и Intel) | `NetLyro-…-macos.dmg` |
+| iPhone и iPad, iOS 15+ | `NetLyro-…-ios.ipa` — без подписи; ставится через Sideloadly или AltStore своим Apple ID ([как](../docs/INSTALL.md#iphone-и-ipad)). Движок вкомпилирован в приложение статически, ключ базы — в связке ключей iOS. Без push-уведомлений: сообщения и звонки — пока приложение открыто |
 
 Собрать вручную (нужны Flutter, Rust и всё для сборки под свою систему):
 
