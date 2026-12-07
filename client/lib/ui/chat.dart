@@ -74,7 +74,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
       });
     });
     listen('file.preparing', (v) {
-      if (v['chat'] == login) toast('Готовлю «${v['name']}» к отправке…');
+      if (v['chat'] == login) toast(saved ? 'Кладу «${v['name']}» в Избранное…' : 'Готовлю «${v['name']}» к отправке…');
     });
     listen('contacts', (_) => _loadContact());
     listen('presence', (v) {
@@ -205,7 +205,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
   }
 
   Future<void> _attach() async {
-    final files = await FilePicker.pickFiles(dialogTitle: 'Файл для ${widget.name}');
+    final files = await FilePicker.pickFiles(dialogTitle: saved ? 'Файл в Избранное' : 'Файл для ${widget.name}');
     for (final f in files) {
       final p = f.path;
       if (p == null) {
@@ -240,10 +240,18 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
     final isText = m['kind'] == 'text';
     final isCall = m['kind'] == 'call';
     final f = (m['file'] as Map?)?.cast<String, dynamic>();
+    final savedFile = f != null && f['saved'] == true;
+    // Файл из переписки — в Избранное, если он есть на этом устройстве.
+    final fileHere = f != null && !savedFile && '${f['path']}'.isNotEmpty && (mine || f['state'] == 'done');
     final actions = <(IconData, String, String)>[
       if (isCall) (Icons.call, 'Позвонить', 'call'),
       if (isText) (Icons.copy, 'Копировать', 'copy'),
-      if (isText && !saved) (Icons.bookmark_add_outlined, 'В Избранное', 'save'),
+      if ((isText || fileHere) && !saved) (Icons.bookmark_add_outlined, 'В Избранное', 'save'),
+      if (savedFile && f!['state'] == 'done') ...[
+        (Icons.open_in_new, 'Открыть', 'sopen'),
+        (Icons.download_outlined, 'Сохранить в загрузки', 'sexport'),
+        (Icons.phonelink_erase_outlined, 'Убрать с этого устройства', 'sdrop'),
+      ],
       if (mine && isText && (saved || (m['status'] != 'read' && m['status'] != 'failed')))
         (Icons.edit, 'Изменить', 'edit'),
       if (f != null && f['state'] == 'done' && '${f['path']}'.isNotEmpty) ...[
@@ -252,7 +260,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
       ],
       if (f != null && !['done', 'cancelled', 'rejected', 'elsewhere'].contains(f['state']))
         (Icons.cancel_outlined, 'Отменить передачу', 'cancel'),
-      (Icons.delete_outline, saved ? 'Удалить' : 'Удалить у меня', 'del'),
+      (Icons.delete_outline, saved ? (savedFile ? 'Удалить на всех своих устройствах' : 'Удалить') : 'Удалить у меня', 'del'),
       // Запись о звонке у каждого своя — удалить её у собеседника нельзя.
       if (mine && !isCall && !saved) (Icons.delete_forever_outlined, 'Удалить у всех', 'delall'),
     ];
@@ -301,7 +309,19 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
         guard(() => openFolder('${f!['path']}'));
       case 'cancel':
         guard(() => Engine.I.req('files.cancel', {'id': f!['id']}));
+      case 'sopen':
+        openSavedFile('${f!['id']}');
+      case 'sexport':
+        saveSavedFile('${f!['id']}');
+      case 'sdrop':
+        dropSavedFile(context, '${f!['id']}');
       case 'del':
+        if (savedFile) {
+          final ok = await confirm(context, 'Удалить файл?',
+              'Файл и запись о нём удалятся на всех ваших устройствах — восстановить будет нельзя.',
+              ok: 'Удалить', danger: true);
+          if (!ok) return;
+        }
         guard(() => Engine.I.req('messages.delete', {'id': m['id'], 'for_all': false}));
       case 'delall':
         final ok = await confirm(context, 'Удалить у всех?',
@@ -325,7 +345,8 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
         title: InkWell(
           onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ContactScreen(login: login))),
           child: Row(children: [
-            Avatar('${contact['name'] ?? widget.name}', online: online, size: 38),
+            Avatar('${contact['name'] ?? widget.name}',
+                online: online, size: 38, login: login, avatarId: '${contact['avatar'] ?? ''}'),
             const SizedBox(width: 12),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -371,8 +392,9 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
                         padding: const EdgeInsets.all(32),
                         child: Text(
                           saved
-                              ? 'Здесь можно хранить заметки, ссылки и важные сообщения из переписки (пункт '
-                                  '«В Избранное» в меню сообщения). Они видны только вам — на всех ваших устройствах.'
+                              ? 'Здесь можно хранить заметки, файлы, ссылки и важные сообщения из переписки (пункт '
+                                  '«В Избранное» в меню сообщения). Они видны только вам и хранятся только на ваших '
+                                  'устройствах — на сервер не попадают.'
                               : 'Напишите первое сообщение',
                           textAlign: TextAlign.center,
                           style: const TextStyle(color: brandMuted),
@@ -490,8 +512,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
               }
             },
           ),
-          // Файлы в «Избранное» пока не сохраняются.
-          if (!saved) IconButton(tooltip: 'Файл', icon: const Icon(Icons.attach_file), onPressed: _attach),
+          IconButton(tooltip: 'Файл', icon: const Icon(Icons.attach_file), onPressed: _attach),
           Expanded(
             child: Focus(
               onKeyEvent: (node, ev) {
@@ -642,7 +663,27 @@ class _FileBody extends StatelessWidget {
   final Map<String, dynamic> f;
   final bool mine;
 
+  /// «Избранное»: где копии и что можно сделать.
+  String _savedState(String s) {
+    final n = (f['holders'] as num?)?.toInt() ?? 0;
+    final online = (f['holders_online'] as num?)?.toInt() ?? 0;
+    final where = n == 0
+        ? ''
+        : 'ещё на ${n == 1 ? 'одном' : '$n'} ${n == 1 ? 'вашем устройстве' : 'ваших устройствах'}'
+            '${online == 0 ? ' (не в сети)' : ''}';
+    return switch (s) {
+      'done' => n == 0 ? 'на этом устройстве (единственная копия)' : 'на этом устройстве, $where',
+      'accepted' => 'скачается, когда ваше устройство с копией будет в сети',
+      'transferring' => 'скачивается с вашего устройства',
+      'failed' => 'не скачался: ${f['error']}',
+      _ => n == 0
+          ? 'копий не осталось ни на одном вашем устройстве'
+          : 'здесь копии нет — она ${where.replaceFirst('ещё ', '')}',
+    };
+  }
+
   String _state(String s) {
+    if (f['saved'] == true) return _savedState(s);
     if (mine) {
       return switch (s) {
         'offered' => 'ждёт, пока собеседник примет',
@@ -697,7 +738,23 @@ class _FileBody extends StatelessWidget {
         ],
         const SizedBox(height: 4),
         Text(_state(state), style: const TextStyle(fontSize: 12, color: brandMuted)),
-        if (!mine && (state == 'offered' || state == 'failed'))
+        if (f['saved'] == true)
+          Row(children: [
+            if (state == 'done') ...[
+              TextButton(onPressed: () => openSavedFile('${f['id']}'), child: const Text('Открыть')),
+              TextButton(onPressed: () => saveSavedFile('${f['id']}'), child: const Text('Сохранить')),
+            ] else if (state == 'accepted' || state == 'transferring')
+              TextButton(
+                onPressed: () => guard(() => Engine.I.req('files.cancel', {'id': f['id']})),
+                child: const Text('Отменить'),
+              )
+            else if (((f['holders'] as num?)?.toInt() ?? 0) > 0)
+              TextButton(
+                onPressed: () => guard(() => Engine.I.req('files.accept', {'id': f['id']})),
+                child: Text(state == 'failed' ? 'Повторить' : 'Скачать'),
+              ),
+          ])
+        else if (!mine && (state == 'offered' || state == 'failed'))
           Row(children: [
             TextButton(
               onPressed: () => guard(() => Engine.I.req('files.accept', {'id': f['id']})),
@@ -716,5 +773,53 @@ class _FileBody extends StatelessWidget {
           ]),
       ]),
     );
+  }
+}
+
+// ---------- файлы «Избранного» ----------
+// Копия хранится зашифрованной; открыть или сохранить — значит расшифровать её (ядро ответит событием).
+
+Future<String> _exportSaved(String id, String purpose) async {
+  final done = Engine.I.events
+      .firstWhere((v) => (v['e'] == 'file.exported' || v['e'] == 'file.error') && v['id'] == id)
+      .timeout(const Duration(minutes: 10));
+  await Engine.I.req('files.export', {'id': id, 'purpose': purpose});
+  final v = await done;
+  if (v['e'] == 'file.error') throw EngineError('error', '${v['message']}');
+  return '${v['path']}';
+}
+
+/// Открыть приложением системы (расшифровывается во временную папку NetLyro, она чистится при запуске).
+Future<void> openSavedFile(String id) async {
+  await guard(() async {
+    final p = await _exportSaved(id, 'open');
+    await openFile(p, '');
+  });
+}
+
+/// Расшифровать в папку загрузок.
+Future<void> saveSavedFile(String id) async {
+  await guard(() async {
+    final p = await _exportSaved(id, 'save');
+    toast('Сохранено: $p');
+    if (isDesktop) await openFolder(p);
+  });
+}
+
+/// Убрать копию с этого устройства (запись и копии на других своих устройствах остаются).
+Future<void> dropSavedFile(BuildContext context, String id) async {
+  try {
+    await Engine.I.req('files.drop_local', {'id': id});
+    toast('Копия убрана с этого устройства');
+  } on EngineError catch (e) {
+    if (!e.message.contains('единственная')) {
+      toast(e.message);
+      return;
+    }
+    if (!context.mounted) return;
+    final ok = await confirm(context, 'Это единственная копия',
+        'Файла нет на других ваших устройствах — после удаления он пропадёт совсем. Удалить?',
+        ok: 'Удалить', danger: true);
+    if (ok) await guard(() => Engine.I.req('files.drop_local', {'id': id, 'force': true}));
   }
 }

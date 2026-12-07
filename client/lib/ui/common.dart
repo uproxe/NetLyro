@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/avatars.dart';
 import '../core/bridge.dart';
 
 const brandBg = Color(0xFF0B1220);
@@ -151,11 +152,15 @@ Color _avatarColor(String s) {
   return colors[h % colors.length];
 }
 
+/// Кружок собеседника: его фотография (если он её поставил) или первая буква имени.
 class Avatar extends StatelessWidget {
-  const Avatar(this.name, {super.key, this.online = false, this.size = 44});
+  const Avatar(this.name, {super.key, this.online = false, this.size = 44, this.login = '', this.avatarId = ''});
   final String name;
   final bool online;
   final double size;
+  /// Чья аватарка и её отпечаток (из `contacts.list`, `chats.list`, `state`); пустой — буква.
+  final String login;
+  final String avatarId;
 
   @override
   Widget build(BuildContext context) {
@@ -165,10 +170,20 @@ class Avatar extends StatelessWidget {
       height: size,
       child: Stack(
         children: [
-          CircleAvatar(
-            radius: size / 2,
-            backgroundColor: _avatarColor(name).withValues(alpha: 0.25),
-            child: Text(letter, style: TextStyle(color: _avatarColor(name), fontWeight: FontWeight.w600, fontSize: size * 0.4)),
+          ListenableBuilder(
+            listenable: Avatars.I,
+            builder: (context, _) {
+              final pic = Avatars.I.image(login, avatarId);
+              return CircleAvatar(
+                radius: size / 2,
+                backgroundColor: _avatarColor(name).withValues(alpha: 0.25),
+                backgroundImage: pic == null ? null : MemoryImage(pic),
+                child: pic != null
+                    ? null
+                    : Text(letter,
+                        style: TextStyle(color: _avatarColor(name), fontWeight: FontWeight.w600, fontSize: size * 0.4)),
+              );
+            },
           ),
           if (online)
             Positioned(

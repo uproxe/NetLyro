@@ -64,6 +64,10 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
     // iPhone: работа в фоне и разрешение на уведомления.
     Background.start();
     listen('state', (v) => AppState.I.set(v));
+    // Своё фото сменили здесь или на другом своём устройстве.
+    listen('avatar', (v) {
+      if (v['login'] == AppState.I.login) AppState.I.refresh();
+    });
     listen('auth.required', (v) => _relogin('${v['message'] ?? ''}'));
     listen('password.change_required', (_) => changePasswordDialog(context, forced: true));
     listen('link.request', (v) {
@@ -93,7 +97,13 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
       if (r == 'revoked' || r == 'deleted' || r == 'reset') _revoked(reason: r);
       if (r == 'blocked') toast('Аккаунт заблокирован администратором.');
     });
-    listen('file.error', (v) => toast('Файл «${v['name']}» не отправлен: ${v['message']}'));
+    listen('file.error', (v) {
+      // Ошибку расшифровки файла Избранного (есть id) показывает тот, кто его открывал.
+      if (v['id'] != null) return;
+      toast(v['chat'] == savedChat
+          ? 'Файл не положен в Избранное: ${v['message']}'
+          : 'Файл «${v['name']}» не отправлен: ${v['message']}');
+    });
     listen('edit.rejected', (_) => toast('Собеседник уже прочитал сообщение — изменить нельзя.'));
     listen('incoming', (v) {
       final m = (v['msg'] as Map?) ?? {};
