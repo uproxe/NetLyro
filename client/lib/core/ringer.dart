@@ -56,6 +56,9 @@ class Ringer {
   }
 
   static Future<void> _play(_Tone t) async {
+    // iOS: сторонние программы запускать нельзя, а мелодию без уведомлений (их на iOS у NetLyro нет —
+    // нужен платный сертификат) играет только открытое приложение; звонок виден на экране.
+    if (Platform.isIOS) return;
     if (_now == t) return;
     await stop();
     _now = t;

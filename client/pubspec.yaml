@@ -31,6 +31,8 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
   flutter_launcher_icons: ^0.14.0
+  # SHA-256 принятого файла в сквозной проверке (на iOS сторонние программы вроде sha256sum запускать нельзя)
+  crypto: ^3.0.0
 
 flutter:
   uses-material-design: true

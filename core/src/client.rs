@@ -75,6 +75,8 @@ impl DeviceInfo {
             "windows"
         } else if cfg!(target_os = "macos") {
             "macos"
+        } else if cfg!(target_os = "ios") {
+            "ios"
         } else {
             "linux"
         };

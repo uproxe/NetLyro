@@ -4,7 +4,7 @@
 Платформенные папки не хранятся в репозитории: CI создаёт их свежей версией Flutter и вносит
 сюда только то, что отличает NetLyro (название, разрешения, ключ базы на Android, песочница macOS).
 
-    python tool/prepare.py android|linux|windows|macos
+    python tool/prepare.py android|linux|windows|macos|ios
 """
 
 import pathlib
@@ -142,9 +142,57 @@ def macos():
     ])
 
 
+def ios():
+    """iOS: приложение без подписи — её делает AltStore или Sideloadly своим Apple ID при установке.
+    Движок (Rust) вкомпилирован статически: libnetlyro_ffi.a кладётся в ios/Runner перед сборкой."""
+    runner = ROOT / "ios" / "Runner"
+    plist = runner / "Info.plist"
+    s = plist.read_text(encoding="utf-8")
+    s = re.sub(r"(<key>CFBundleDisplayName</key>\s*<string>)[^<]*(</string>)", rf"\g<1>{NAME}\g<2>", s)
+    s = re.sub(r"(<key>CFBundleName</key>\s*<string>)[^<]*(</string>)", rf"\g<1>{NAME}\g<2>", s)
+    plist.write_text(s, encoding="utf-8")
+    patch(plist, [
+        ('<plist version="1.0">\n<dict>\n',
+         '<plist version="1.0">\n<dict>\n'
+         "\t<key>NSMicrophoneUsageDescription</key>\n"
+         "\t<string>Микрофон нужен для звонков. Звук идёт напрямую собеседнику и нигде не записывается.</string>\n"
+         "\t<key>NSCameraUsageDescription</key>\n"
+         "\t<string>Камера нужна, чтобы сканировать QR-коды приглашений, контактов и новых устройств.</string>\n"
+         "\t<key>NSPhotoLibraryUsageDescription</key>\n"
+         "\t<string>Фото нужны, чтобы распознать QR-код со снимка или отправить фото собеседнику.</string>\n"
+         "\t<key>NSLocalNetworkUsageDescription</key>\n"
+         "\t<string>Локальная сеть — для прямого соединения с собеседником, если вы в одной сети.</string>\n"
+         # разговор продолжается, если свернуть приложение
+         "\t<key>UIBackgroundModes</key>\n\t<array>\n\t\t<string>audio</string>\n\t</array>\n"
+         # принятые файлы видны в «Файлах»: «На iPhone» → NetLyro
+         "\t<key>UIFileSharingEnabled</key>\n\t<true/>\n"
+         "\t<key>LSSupportsOpeningDocumentsInPlace</key>\n\t<true/>\n"),
+    ])
+    pbx = ROOT / "ios" / "Runner.xcodeproj" / "project.pbxproj"
+    s = pbx.read_text(encoding="utf-8")
+    marker = "PRODUCT_BUNDLE_IDENTIFIER = io.github.uproxe.netlyro;"
+    if s.count(marker) < 3:
+        sys.exit(f"{pbx}: ожидалось 3 конфигурации приложения, найдено {s.count(marker)} — шаблон Flutter изменился")
+    # Движок — статическая библиотека, его функции ищутся через dlsym(DynamicLibrary.process): компоновщик не должен
+    # их выбросить (-force_load, -export_dynamic), а strip — убрать из таблицы символов (non-global).
+    s = s.replace(marker, marker + (
+        '\n\t\t\t\tOTHER_LDFLAGS = ("$(inherited)", "-force_load", "$(PROJECT_DIR)/Runner/libnetlyro_ffi.a", '
+        '"-Wl,-export_dynamic", "-framework", "Security", "-framework", "CoreFoundation", '
+        '"-framework", "SystemConfiguration", "-lc++", );'
+        '\n\t\t\t\tSTRIP_STYLE = "non-global";'
+        '\n\t\t\t\tDEAD_CODE_STRIPPING = NO;'))
+    s = re.sub(r"IPHONEOS_DEPLOYMENT_TARGET = \d+\.\d+;", "IPHONEOS_DEPLOYMENT_TARGET = 15.0;", s)
+    pbx.write_text(s, encoding="utf-8")
+    podfile = ROOT / "ios" / "Podfile"
+    if podfile.exists():
+        p = podfile.read_text(encoding="utf-8")
+        p = re.sub(r"^#?\s*platform :ios, '[\d.]+'", "platform :ios, '15.0'", p, flags=re.M)
+        podfile.write_text(p, encoding="utf-8")
+
+
 if __name__ == "__main__":
     # Консоль Windows по умолчанию не в UTF-8 — русский текст иначе не выводится.
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
-    {"android": android, "linux": linux, "windows": windows, "macos": macos}[sys.argv[1]]()
+    {"android": android, "linux": linux, "windows": windows, "macos": macos, "ios": ios}[sys.argv[1]]()
     print(f"платформа {sys.argv[1]}: готово")

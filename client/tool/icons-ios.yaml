@@ -1,0 +1,6 @@
+# Значок для iOS (flutter_launcher_icons): без прозрачности — iOS её не допускает.
+flutter_launcher_icons:
+  android: false
+  ios: true
+  remove_alpha_ios: true
+  image_path: assets/icon.png

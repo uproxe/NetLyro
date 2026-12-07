@@ -138,7 +138,9 @@ class Engine {
   Engine._();
   static final Engine I = Engine._();
 
-  late final DynamicLibrary _lib = DynamicLibrary.open(_libraryPath());
+  // На iOS движок вкомпилирован в само приложение (статическая библиотека): своих .dylib в приложении для iOS
+  // не бывает.
+  late final DynamicLibrary _lib = Platform.isIOS ? DynamicLibrary.process() : DynamicLibrary.open(_libraryPath());
   late final _StartDart _start = _lib.lookupFunction<_StartNative, _StartDart>('nl_start');
   late final _PostDart _post = _lib.lookupFunction<_PostNative, _PostDart>('nl_post');
   late final _FreeDart _free = _lib.lookupFunction<_FreeNative, _FreeDart>('nl_free');

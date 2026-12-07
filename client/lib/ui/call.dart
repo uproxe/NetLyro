@@ -98,7 +98,7 @@ class _CallViewState extends State<_CallView> {
     final st = '${c['state']}';
     final incoming = !widget.ended && st == 'incoming';
     final muted = c['muted'] == true;
-    final phone = Platform.isAndroid;
+    final phone = Platform.isAndroid || Platform.isIOS;
     return Material(
       color: const Color(0xF00B1220),
       child: SafeArea(

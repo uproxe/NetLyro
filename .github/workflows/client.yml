@@ -398,6 +398,170 @@ jobs:
           print(f"- соединение: {json.dumps(c, ensure_ascii=False)}")
           PY
 
+  ios:
+    name: iOS (IPA без подписи — ставится через AltStore или Sideloadly)
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ inputs.macos || 'macos-15' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: ios
+          cache-on-failure: true
+      - name: Движок для iPhone (статическая библиотека)
+        working-directory: core
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+        run: |
+          cargo rustc --profile app --locked -p netlyro-ffi --target aarch64-apple-ios --crate-type staticlib
+          ls -la target/aarch64-apple-ios/app/libnetlyro_ffi.a
+      - name: Приложение и IPA
+        working-directory: client
+        run: |
+          $FLUTTER_CREATE --platforms=ios .
+          rm -f test/widget_test.dart
+          python3 tool/prepare.py ios
+          cp ../core/target/aarch64-apple-ios/app/libnetlyro_ffi.a ios/Runner/
+          flutter pub get
+          dart run flutter_launcher_icons -f tool/icons-ios.yaml
+          flutter build ios --release --no-codesign
+          APP=build/ios/iphoneos/Runner.app
+          # функции движка остались в программе и видны dlsym (DynamicLibrary.process)
+          N=$(nm -gU "$APP/Runner" | grep -c ' _nl_' || true)
+          echo "функций движка в программе: $N"; test "$N" -ge 5
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' -c 'Print :MinimumOSVersion' "$APP/Info.plist"
+          VER=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
+          mkdir -p "$RUNNER_TEMP/ipa/Payload" "$RUNNER_TEMP/out"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/out/NetLyro-$VER-ios.ipa" Payload)
+          ls -la "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netlyro-ios
+          path: ${{ runner.temp }}/out/*.ipa
+          retention-days: 30
+
+  e2e-ios:
+    name: Сквозная проверка — iOS на симуляторе iPhone (сообщения, файл 64 МБ)
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ inputs.macos || 'macos-15' }}
+    timeout-minutes: 75
+    env:
+      NL: /tmp/nlios
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim,x86_64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: e2e-ios
+          cache-on-failure: true
+      - name: Сервер, тестовый клиент и движок для симулятора
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+        run: |
+          mkdir -p $NL
+          (cd server && CGO_ENABLED=0 go build -trimpath -o $NL/netlyro-server ./cmd/netlyro-server)
+          T=$([ "$(uname -m)" = arm64 ] && echo aarch64-apple-ios-sim || echo x86_64-apple-ios)
+          (cd core && cargo build --release --locked -p netlyro-peer \
+            && cargo rustc --profile app --locked -p netlyro-ffi --target $T --crate-type staticlib)
+          cp core/target/release/netlyro-peer core/target/$T/app/libnetlyro_ffi.a $NL/
+      - name: Сервер и собеседник alice
+        run: |
+          IP=$(python3 -c "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.connect(('192.0.2.1',9));print(s.getsockname()[0])")
+          echo "IP=$IP" >> "$GITHUB_ENV"
+          export NETLYRO_ADMIN_PASSWORD='очень-длинный-пароль-администратора'
+          $NL/netlyro-server setup -data $NL/srv -yes -host $IP -listen $IP:8443 -tls self \
+            -registration open -admin admin -turn builtin -turn-public-ip $IP
+          nohup $NL/netlyro-server -data $NL/srv > $NL/server.log 2>&1 &
+          for _ in $(seq 1 100); do curl -sk -o /dev/null "https://$IP:8443/api/v1/info" && break; sleep 0.2; done
+          FP=$($NL/netlyro-server info -data $NL/srv | sed -n 's/^Отпечаток сертификата: //p')
+          test -n "$FP"; echo "FP=$FP" >> "$GITHUB_ENV"
+          $NL/netlyro-peer register --server $IP:8443 --fp "$FP" --data $NL/alice --login alice --password 'пароль-испытания' --name alice
+          head -c $((64 * 1024 * 1024)) /dev/urandom > $NL/file.bin
+          echo "SHA=$(shasum -a 256 $NL/file.bin | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Приложение для симулятора
+        working-directory: client
+        run: |
+          $FLUTTER_CREATE --platforms=ios .
+          rm -f test/widget_test.dart
+          python3 tool/prepare.py ios
+          cp $NL/libnetlyro_ffi.a ios/Runner/
+          flutter pub get
+      - name: Симулятор iPhone
+        run: |
+          SIM=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          d = json.load(sys.stdin)['devices']
+          print(next(x['udid'] for k, v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          xcrun simctl boot "$SIM" || true
+          xcrun simctl bootstatus "$SIM" -b
+          xcrun simctl list devices | grep "$SIM"
+          echo "SIM=$SIM" >> "$GITHUB_ENV"
+      - name: Переписка и файл 64 МБ — приложение на iPhone ↔ тестовый клиент
+        working-directory: client
+        run: |
+          : > $NL/flutter.log
+          (
+            for _ in $(seq 1 1800); do grep -q 'NETLYRO-STEP связь есть, bob готов' $NL/flutter.log && break; sleep 1; done
+            exec $NL/netlyro-peer run --server $IP:8443 --fp "$FP" --data $NL/alice --password 'пароль-испытания' \
+              --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --send-file $NL/file.bin \
+              --download $NL/alice-dl --timeout 600 --report $NL/alice.json > $NL/alice.out 2> $NL/alice.log
+          ) &
+          PEER=$!
+          set +e
+          flutter test integration_test/p2p_test.dart -d "$SIM" --reporter expanded \
+            --dart-define=SERVER=$IP:8443 --dart-define=FP="$FP" --dart-define=READY=bob.ready \
+            --dart-define=EXPECT_SHA=$SHA --dart-define=RESULT=app.json --dart-define=STEPS=steps.log \
+            --dart-define=CALL=false > $NL/flutter.log 2>&1
+          APP=$?
+          set -e
+          echo "----- ход испытания в приложении"
+          grep -o 'NETLYRO-STEP .*' $NL/flutter.log | sed 's/^NETLYRO-STEP //' || true
+          sed -n 's/.*NETLYRO-RESULT //p' $NL/flutter.log | tail -1 > $NL/app.json
+          if [ $APP -ne 0 ] || [ ! -s $NL/app.json ]; then
+            echo "----- flutter test (конец)"; tail -150 $NL/flutter.log
+            kill $PEER 2>/dev/null || true
+            exit 1
+          fi
+          wait $PEER
+          echo "----- приложение"; cat $NL/app.json
+          echo "----- тестовый клиент"; cat $NL/alice.json
+      - name: Итоги
+        if: always()
+        run: |
+          echo "----- alice"; tail -60 $NL/alice.log || true
+          echo "----- сервер"; tail -30 $NL/server.log || true
+          python3 - $NL/app.json <<'PY' | tee -a "$GITHUB_STEP_SUMMARY" || true
+          import json, sys
+          a = json.load(open(sys.argv[1]))
+          c = (a.get("connections") or [{}])[0]
+          print(f"### Приложение на iOS (симулятор iPhone) ↔ тестовый клиент\n")
+          print(f"- файл {a['file_mb']:.0f} МБ за {a['file_seconds']:.1f} с ({a['mbit_s']:.0f} Мбит/с), проверен SHA-256")
+          print(f"- сообщений получено {a['received_messages']}, доставлено {a['delivered_messages']}")
+          print(f"- соединение: {json.dumps(c, ensure_ascii=False)}")
+          PY
+
   android:
     name: Android (APK)
     # Дорогие сборщики (macOS ×10, Windows ×2 минут) — для main и запуска вручную; в dev — Linux и проверки.

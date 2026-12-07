@@ -258,7 +258,7 @@ func (d DeviceIn) ToDevice() (Device, error) {
 		return Device{}, errors.New("имя устройства — от 1 до 64 символов")
 	}
 	switch d.Platform {
-	case "windows", "linux", "macos", "android":
+	case "windows", "linux", "macos", "android", "ios":
 	default:
 		return Device{}, errors.New("неизвестная платформа устройства")
 	}
