@@ -150,6 +150,14 @@ Future<void> androidServiceStop() => Platform.isAndroid ? _native('serviceStop')
 /// iPhone: работа в фоне — пока приложение свёрнуто, оно не засыпает (играет тишину) и остаётся на связи.
 Future<void> iosBackground(bool on) => Platform.isIOS ? _native('background', {'on': on}) : Future.value();
 
+/// Добавление этого устройства к аккаунту: пока оно идёт, свёрнутое приложение не засыпает (на Android —
+/// служба «на связи», на iPhone — работа в фоне), иначе система рвёт связь с сервером, пока пользователь
+/// пересылает код в другом приложении. Выключение не трогает службу, если она включена после входа.
+Future<void> linkHold(bool on) async {
+  if (Platform.isAndroid) await _native('linkHold', {'on': on});
+  if (Platform.isIOS) await iosBackground(on);
+}
+
 /// iPhone: спросить разрешение на уведомления (система спросит один раз).
 Future<bool> iosAskNotifications() async => Platform.isIOS && (await _native<bool>('askNotifications') ?? false);
 

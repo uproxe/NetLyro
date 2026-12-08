@@ -61,8 +61,17 @@ class _ChatsPageState extends State<ChatsPage> with EngineEvents {
 
   @override
   Widget build(BuildContext context) {
+    return PatternBackground(child: _page(context));
+  }
+
+  Widget _page(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Чаты')),
+      backgroundColor: Colors.transparent,
+      appBar: AppBar(
+        title: const Text('Чаты'),
+        backgroundColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+      ),
       floatingActionButton: FloatingActionButton(
         tooltip: 'Новый собеседник',
         onPressed: () => addContactDialog(context),
@@ -80,7 +89,7 @@ class _ChatsPageState extends State<ChatsPage> with EngineEvents {
                 if (c['saved'] == true) return _saved(last);
                 final unread = (c['unread'] as num?)?.toInt() ?? 0;
                 return ListTile(
-                  leading: Avatar('${c['name']}', online: c['online'] == true),
+                  leading: Avatar('${c['name']}', online: c['online'] == true, login: '${c['login']}', avatarId: '${c['avatar'] ?? ''}'),
                   title: Row(children: [
                     Flexible(child: Text('${c['name']}', overflow: TextOverflow.ellipsis)),
                     if (c['verified'] == true)

@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/avatars.dart';
 import '../core/bridge.dart';
 
 const brandBg = Color(0xFF0B1220);
@@ -120,6 +121,27 @@ Future<String?> askText(
 /// Чат «Избранное» — заметки для себя (идентификатор в ядре; логин собеседника с `@` не начинается).
 const savedChat = '@saved';
 
+/// Фон списка чатов и переписки: тёмно-синий переход и бесшовный узор из мелких значков на тему общения
+/// (assets/pattern.png — плитка 360×360 при плотности ×3, перерисовывается client/tool/pattern.py).
+/// У Scaffold внутри — прозрачный фон.
+class PatternBackground extends StatelessWidget {
+  const PatternBackground({super.key, required this.child});
+  final Widget child;
+
+  static const decoration = BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment(0.35, 1),
+      colors: [Color(0xFF10224A), Color(0xFF0C1834), Color(0xFF0A1226)],
+      stops: [0, 0.55, 1],
+    ),
+    image: DecorationImage(image: AssetImage('assets/pattern.png'), repeat: ImageRepeat.repeat, scale: 3),
+  );
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(decoration: decoration, child: child);
+}
+
 /// Значок «Избранного» вместо буквы собеседника.
 class SavedAvatar extends StatelessWidget {
   const SavedAvatar({super.key, this.size = 44});
@@ -151,11 +173,15 @@ Color _avatarColor(String s) {
   return colors[h % colors.length];
 }
 
+/// Кружок собеседника: его фотография (если он её поставил) или первая буква имени.
 class Avatar extends StatelessWidget {
-  const Avatar(this.name, {super.key, this.online = false, this.size = 44});
+  const Avatar(this.name, {super.key, this.online = false, this.size = 44, this.login = '', this.avatarId = ''});
   final String name;
   final bool online;
   final double size;
+  /// Чья аватарка и её отпечаток (из `contacts.list`, `chats.list`, `state`); пустой — буква.
+  final String login;
+  final String avatarId;
 
   @override
   Widget build(BuildContext context) {
@@ -165,10 +191,20 @@ class Avatar extends StatelessWidget {
       height: size,
       child: Stack(
         children: [
-          CircleAvatar(
-            radius: size / 2,
-            backgroundColor: _avatarColor(name).withValues(alpha: 0.25),
-            child: Text(letter, style: TextStyle(color: _avatarColor(name), fontWeight: FontWeight.w600, fontSize: size * 0.4)),
+          ListenableBuilder(
+            listenable: Avatars.I,
+            builder: (context, _) {
+              final pic = Avatars.I.image(login, avatarId);
+              return CircleAvatar(
+                radius: size / 2,
+                backgroundColor: _avatarColor(name).withValues(alpha: 0.25),
+                backgroundImage: pic == null ? null : MemoryImage(pic),
+                child: pic != null
+                    ? null
+                    : Text(letter,
+                        style: TextStyle(color: _avatarColor(name), fontWeight: FontWeight.w600, fontSize: size * 0.4)),
+              );
+            },
           ),
           if (online)
             Positioned(

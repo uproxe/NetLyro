@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:image/image.dart' as img;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:integration_test/integration_test.dart';
@@ -158,6 +159,35 @@ void main() {
     final chats = await e.reqList('chats.list');
     expect(chats.first['saved'], isTrue, reason: 'Избранное первым в списке чатов');
     step('Избранное: заметка, правка и сохранённое сообщение');
+
+    // Избранное: принятый файл — копией на устройство (зашифрованной), затем расшифровать и сверить.
+    final t1 = DateTime.now();
+    await e.req('messages.save', {'id': offer['id']});
+    final savedFile = await waitFor('файл в Избранном', () async {
+      final m = (await e.reqList('messages.list', {'chat': '@saved', 'limit': 20}))
+          .where((m) => m['kind'] == 'file' && m['file']['state'] == 'done')
+          .toList();
+      return m.isEmpty ? null : m.first;
+    });
+    final exported = e.events
+        .firstWhere((v) => (v['e'] == 'file.exported' || v['e'] == 'file.error') && v['id'] == savedFile['file']['id'])
+        .timeout(const Duration(minutes: 5));
+    await e.req('files.export', {'id': savedFile['file']['id'], 'purpose': 'save'});
+    final ex = await exported;
+    expect(ex['e'], 'file.exported', reason: 'расшифровка файла Избранного: ${ex['message']}');
+    expect(await sha256('${ex['path']}'), expectSha, reason: 'SHA-256 файла из Избранного');
+    final storage = await e.reqMap('storage.info');
+    expect(storage['saved_files'], 1, reason: 'место Избранного на устройстве');
+    step('Избранное: файл ${DateTime.now().difference(t1).inMilliseconds / 1000} с — копия, расшифровка, SHA-256 совпал');
+
+    // Своё фото: JPEG от библиотеки приложения — ядро принимает, отпечаток появляется.
+    final jpg = img.encodeJpg(img.Image(width: 32, height: 32), quality: 80);
+    await e.req('profile.avatar', {'data': base64Encode(jpg)});
+    final me = await e.reqMap('state');
+    expect('${me['account']['avatar']}', isNotEmpty, reason: 'отпечаток своей аватарки');
+    final av = await e.reqMap('avatars.get', {'login': 'bob'});
+    expect(base64Decode('${av['data']}'), jpg, reason: 'своя аватарка из ядра');
+    step('аватарка поставлена');
     final conns = await e.reqList('debug.connections');
 
     final result = <String, dynamic>{
@@ -169,6 +199,8 @@ void main() {
       'received_messages': incoming.length,
       'delivered_messages': delivered.length,
       'notes': notes.length,
+      'saved_file_sha_ok': true,
+      'avatar': '${me['account']['avatar']}',
       'connections': conns,
     };
     if (withCall) result['call'] = await callAlice(e);

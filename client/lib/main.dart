@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'core/audio.dart';
+import 'core/avatars.dart';
 import 'core/background.dart';
 import 'core/bridge.dart';
 import 'core/calls.dart';
@@ -118,6 +119,7 @@ class _StartGateState extends State<StartGate> {
         'relay_only': false,
       });
       Calls.I.attach();
+      Avatars.I.attach();
       final st = await Engine.I.reqMap('state');
       setState(() => phase = st['account'] == null ? _Phase.onboarding : _Phase.home);
     } on EngineError catch (e) {

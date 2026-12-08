@@ -5,6 +5,8 @@
 //! с номером куска — отправитель открывает канал `file-<id>` и шлёт куски. После обрыва получатель
 //! снова просит продолжить с первого недостающего куска (по длине `.part`), в том числе после
 //! перезапуска приложения. Сервер файлы не видит и не хранит.
+//!
+//! Файлы «Избранного» между своими устройствами идут по тем же каналам — см. [`super::saved`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -20,8 +22,8 @@ use super::host::RtcHost;
 use super::{Core, Input, Internal, tracing_log};
 use crate::files::{CHUNK_SIZE, FileOffer, MAX_FILE_SIZE, TAG_SIZE};
 use crate::p2p::{FileControl, decode_chunk_frame, encode_chunk_frame, file_channel_label, file_kind};
-use crate::store::MsgStatus;
-use crate::transfer::{IncomingFile, OutgoingFile};
+use crate::store::{MsgStatus, SAVED_CHAT};
+use crate::transfer::{ChunkSource, IncomingFile, OutgoingFile};
 use crate::util::{now_ms, random_id};
 use crate::{Error, Result};
 
@@ -31,6 +33,8 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const SAVE_EVERY: Duration = Duration::from_secs(3);
 /// Нет кусков дольше этого — попросить продолжить заново.
 const STALL: Duration = Duration::from_secs(20);
+/// После стольких просьб без ответа соединение открывается заново.
+const STALL_RECONNECT: u32 = 3;
 
 #[derive(Default)]
 pub(crate) struct Transfers {
@@ -50,6 +54,12 @@ pub(crate) struct Transfers {
     pub receiving: HashSet<String>,
     /// Отправка: (файл, устройство) → «получатель готов» (`file.ready`).
     pub ready: HashMap<(String, String), Arc<Notify>>,
+    /// «Избранное»: когда последний раз проверяли, что скачать.
+    pub saved_check: Option<Instant>,
+    /// «Избранное»: копии на месте — проверено после запуска.
+    pub saved_verified: bool,
+    /// Сколько раз подряд просили продолжить, а куски так и не пошли.
+    pub stalls: HashMap<String, u32>,
 }
 
 /// Сколько ждать `file.ready` от получателя. Версии до 0.5 его не присылают — тогда отправка
@@ -67,7 +77,7 @@ pub(crate) struct Progress {
 }
 
 /// Тип файла по расширению (для показа картинок и значков).
-fn guess_mime(path: &Path) -> &'static str {
+pub(crate) fn guess_mime(path: &Path) -> &'static str {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
     match ext.as_str() {
         "jpg" | "jpeg" => "image/jpeg",
@@ -110,14 +120,13 @@ async fn send_chunks(
     host: Arc<dyn RtcHost>,
     conn: &str,
     label: &str,
-    of: OutgoingFile,
+    mut reader: Box<dyn ChunkSource>,
+    size: u64,
     from: u64,
     tx: &mpsc::UnboundedSender<Input>,
     id: &str,
     ready: Arc<Notify>,
 ) -> std::result::Result<u64, String> {
-    let size = of.offer.size;
-    let mut reader = of.reader(from).map_err(|e| format!("file:{e}"))?;
     host.open_channel(conn, label).await.map_err(|e| format!("net:{e}"))?;
     if tokio::time::timeout(READY_WAIT, ready.notified()).await.is_err() {
         tracing_log(&format!("файл {id}: получатель не сообщил о готовности — начинаю без этого"));
@@ -138,12 +147,12 @@ async fn send_chunks(
 }
 
 impl Core {
-    fn file_row(&self, id: &str) -> Result<FileRow> {
+    pub(crate) fn file_row(&self, id: &str) -> Result<FileRow> {
         self.db().file_get(id)?.ok_or_else(|| Error::Invalid("нет такого файла".into()))
     }
 
     /// Изменить состояние файла и показать это в сообщении.
-    fn file_state(&mut self, id: &str, state: &str, error: &str) -> Result<()> {
+    pub(crate) fn file_state(&mut self, id: &str, state: &str, error: &str) -> Result<()> {
         let Some(mut row) = self.db().file_get(id)? else { return Ok(()) };
         if row.state == state && row.error == error {
             return Ok(());
@@ -164,8 +173,8 @@ impl Core {
 
     /// Отправить файл: сначала подсчёт SHA-256 (в отдельном потоке), потом сообщение-предложение.
     pub fn file_send(&mut self, chat: &str, path: PathBuf) -> Result<Value> {
-        if chat == crate::store::SAVED_CHAT {
-            return Err(Error::Invalid("файлы в Избранное пока не сохраняются".into()));
+        if chat == SAVED_CHAT {
+            return self.saved_add(path, String::new());
         }
         self.contact_for_send(chat)?;
         let meta = std::fs::metadata(&path).map_err(|_| Error::Invalid("файл не найден".into()))?;
@@ -254,19 +263,42 @@ impl Core {
             self.send_dc(dev, file_kind::CANCEL, json!({"id": row.id, "reason": reason})).await?;
             return Ok(());
         }
+        let reader = match of.reader(from) {
+            Ok(r) => r,
+            Err(e) => {
+                let reason = e.to_string();
+                self.file_state(&row.id, "failed", &reason)?;
+                self.send_dc(dev, file_kind::CANCEL, json!({"id": row.id, "reason": reason})).await?;
+                return Ok(());
+            }
+        };
         tracing_log(&format!("файл {}: отправка на {dev} с куска {from}", row.id));
         self.file_state(&row.id, "transferring", "")?;
         self.ensure_progress(&row.id);
-        let (host, tx, id, dev_owned) = (self.host.clone(), self.tx.clone(), row.id.clone(), dev.to_owned());
-        let label = file_channel_label(&row.id);
+        self.spawn_send(dev, conn, &row.id, Box::new(reader), of.offer.size, from);
+        Ok(())
+    }
+
+    /// Отправка кусков в отдельной задаче; конец — `FileSendEnded`.
+    pub(crate) fn spawn_send(
+        &mut self,
+        dev: &str,
+        conn: String,
+        id: &str,
+        reader: Box<dyn ChunkSource>,
+        size: u64,
+        from: u64,
+    ) {
+        let key = (id.to_owned(), dev.to_owned());
+        let (host, tx, id, dev_owned) = (self.host.clone(), self.tx.clone(), id.to_owned(), dev.to_owned());
+        let label = file_channel_label(&id);
         let ready = Arc::new(Notify::new());
         self.xfer.ready.insert(key.clone(), ready.clone());
         let h = tokio::spawn(async move {
-            let result = send_chunks(host, &conn, &label, of, from, &tx, &id, ready).await;
+            let result = send_chunks(host, &conn, &label, reader, size, from, &tx, &id, ready).await;
             let _ = tx.send(Input::Internal(Internal::FileSendEnded { id, dev: dev_owned, result }));
         });
         self.xfer.sending.insert(key, h);
-        Ok(())
     }
 
     pub async fn file_send_ended(
@@ -280,6 +312,19 @@ impl Core {
         if self.xfer.sending.get(&key).is_some_and(|h| h.is_finished()) {
             self.xfer.sending.remove(&key);
             self.xfer.ready.remove(&key);
+        }
+        // Отдавали своему устройству файл «Избранного»: у этой копии состояние не меняется.
+        if self.saved_serving(id) {
+            match result {
+                Ok(n) => tracing_log(&format!("файл Избранного {id}: отдано {n} байт на {dev}")),
+                Err(e) => {
+                    tracing_log(&format!("файл Избранного {id}: отдача на {dev} прервана ({e})"));
+                    if let Some(reason) = e.strip_prefix("file:") {
+                        let _ = self.send_dc(dev, file_kind::CANCEL, json!({"id": id, "reason": reason})).await;
+                    }
+                }
+            }
+            return Ok(());
         }
         match result {
             Ok(n) => tracing_log(&format!("файл {id}: отправлено {n} байт на {dev}, жду подтверждения")),
@@ -296,7 +341,7 @@ impl Core {
         Ok(())
     }
 
-    fn abort_sending(&mut self, id: &str, dev: Option<&str>) -> Vec<String> {
+    pub(crate) fn abort_sending(&mut self, id: &str, dev: Option<&str>) -> Vec<String> {
         let keys: Vec<(String, String)> =
             self.xfer.sending.keys().filter(|(f, d)| f == id && dev.is_none_or(|x| x == d)).cloned().collect();
         let mut devs = vec![];
@@ -310,7 +355,7 @@ impl Core {
         devs
     }
 
-    async fn close_file_channel(&self, dev: &str, id: &str) {
+    pub(crate) async fn close_file_channel(&self, dev: &str, id: &str) {
         if let Some(c) = self.peers.conns.get(dev) {
             self.host.close_channel(&c.id, &file_channel_label(id)).await;
         }
@@ -341,6 +386,9 @@ impl Core {
 
     pub async fn file_accept(&mut self, id: &str) -> Result<Value> {
         let row = self.file_row(id)?;
+        if row.chat == SAVED_CHAT {
+            return self.saved_want(id).await;
+        }
         if row.outgoing {
             return Err(Error::Invalid("это ваш файл".into()));
         }
@@ -358,16 +406,19 @@ impl Core {
     }
 
     /// Открыть `.part` (если ещё не открыт) и попросить отправителя продолжить.
-    async fn file_request(&mut self, id: &str) -> Result<()> {
+    pub(crate) async fn file_request(&mut self, id: &str) -> Result<()> {
         let Some(dev) = self.xfer.wanted.get(id).cloned() else { return Ok(()) };
         let Some(inc) = self.xfer.incoming.get(id) else {
             if self.xfer.opening.insert(id.to_owned()) {
                 let row = self.file_row(id)?;
                 let offer: FileOffer = serde_json::from_str(&row.offer)?;
-                let dir = PathBuf::from(&self.settings.download_dir);
+                // «Избранное» — в своё хранилище, зашифрованным; файлы собеседников — в загрузки.
+                let saved = row.chat == SAVED_CHAT;
+                let dir = if saved { self.vault_dir() } else { PathBuf::from(&self.settings.download_dir) };
                 let (tx, id) = (self.tx.clone(), id.to_owned());
                 tokio::task::spawn_blocking(move || {
-                    let result = IncomingFile::open(&dir, &offer);
+                    let result =
+                        if saved { IncomingFile::open_sealed(&dir, &offer) } else { IncomingFile::open(&dir, &offer) };
                     let _ = tx.send(Input::Internal(Internal::IncomingOpened { id, result: Box::new(result) }));
                 });
             }
@@ -376,6 +427,11 @@ impl Core {
         let from = inc.next_index();
         if !self.peers.conns.get(&dev).is_some_and(|c| c.msg_open) {
             // Соединения нет — оно откроется (файл ждёт этого устройства), тогда и попросим.
+            tracing_log(&format!(
+                "файл {id}: жду соединения с {dev} (в сети: {}, соединение: {})",
+                self.dev_online(&dev),
+                if self.peers.conns.contains_key(&dev) { "устанавливается" } else { "нет" }
+            ));
             return Ok(());
         }
         let k = if from == 0 { file_kind::ACCEPT } else { file_kind::RESUME };
@@ -426,6 +482,7 @@ impl Core {
             }
         };
         self.xfer.last_chunk.insert(id.to_owned(), Instant::now());
+        self.xfer.stalls.remove(id);
         if self.xfer.receiving.insert(id.to_owned()) {
             self.file_state(id, "transferring", "")?;
         }
@@ -442,6 +499,7 @@ impl Core {
 
     pub async fn file_finished(&mut self, id: &str, dev: &str, result: Result<PathBuf>) -> Result<()> {
         self.xfer.wanted.remove(id);
+        self.xfer.stalls.remove(id);
         self.xfer.receiving.remove(id);
         self.xfer.last_chunk.remove(id);
         self.close_file_channel(dev, id).await;
@@ -455,6 +513,9 @@ impl Core {
                 self.xfer.progress.remove(id);
                 tracing_log(&format!("файл {id} принят: {}", path.display()));
                 let _ = self.send_dc(dev, file_kind::DONE, json!({"id": id, "ok": true})).await;
+                if let Some(row) = self.db().file_get(id)?.filter(|r| r.chat == SAVED_CHAT) {
+                    self.saved_received(&row).await?;
+                }
             }
             Err(e) => {
                 self.file_state(id, "failed", &e.to_string())?;
@@ -479,6 +540,9 @@ impl Core {
     /// Отмена: своего файла — для всех получателей, входящего — приёма.
     pub async fn file_cancel(&mut self, id: &str) -> Result<Value> {
         let row = self.file_row(id)?;
+        if row.chat == SAVED_CHAT {
+            return self.saved_cancel(&row).await;
+        }
         if row.state == "done" {
             return Ok(json!({}));
         }
@@ -521,8 +585,9 @@ impl Core {
         Ok(json!({}))
     }
 
-    fn drop_incoming(&mut self, id: &str) {
+    pub(crate) fn drop_incoming(&mut self, id: &str) {
         self.xfer.wanted.remove(id);
+        self.xfer.stalls.remove(id);
         self.xfer.receiving.remove(id);
         self.xfer.last_chunk.remove(id);
         self.xfer.progress.remove(id);
@@ -531,7 +596,8 @@ impl Core {
         }
     }
 
-    /// Сообщение с файлом удалено: остановить передачу (сохранённый файл в папке загрузок остаётся).
+    /// Сообщение с файлом удалено: остановить передачу (сохранённый файл в папке загрузок остаётся;
+    /// копия файла «Избранного» удаляется).
     pub fn file_forget(&mut self, m: &Msg) -> Result<()> {
         if m.kind != "file" {
             return Ok(());
@@ -543,6 +609,9 @@ impl Core {
         }
         self.abort_sending(&id, None);
         self.drop_incoming(&id);
+        if m.chat == SAVED_CHAT {
+            self.saved_forget(&id)?;
+        }
         Ok(())
     }
 
@@ -649,7 +718,7 @@ impl Core {
         let ids: Vec<String> = self.xfer.sending.keys().filter(|(_, d)| d == dev).map(|(f, _)| f.clone()).collect();
         for id in ids {
             self.abort_sending(&id, Some(dev));
-            if !self.xfer.sending.keys().any(|(f, _)| *f == id) {
+            if !self.xfer.sending.keys().any(|(f, _)| *f == id) && !self.saved_serving(&id) {
                 let _ = self.file_state(&id, "accepted", "");
             }
         }
@@ -661,6 +730,7 @@ impl Core {
                 let _ = self.file_state(&id, "accepted", "");
             }
         }
+        self.saved_touch(dev);
     }
 
     /// Канал `msg` с устройством открыт — попросить продолжить принимаемые с него файлы.
@@ -671,12 +741,13 @@ impl Core {
                 tracing_log(&format!("файл {id}: {e}"));
             }
         }
+        self.saved_touch(dev);
         Ok(())
     }
 
     // ---------- ход передачи ----------
 
-    fn ensure_progress(&mut self, id: &str) {
+    pub(crate) fn ensure_progress(&mut self, id: &str) {
         if self.xfer.progress.contains_key(id) {
             return;
         }
@@ -758,10 +829,27 @@ impl Core {
             .map(|(id, _)| id.clone())
             .collect();
         for id in stalled {
+            let n = {
+                let n = self.xfer.stalls.entry(id.clone()).or_insert(0);
+                *n += 1;
+                *n
+            };
+            // Просили дважды, а кусков нет: соединение, видимо, только числится открытым (телефон сменил
+            // сеть, приложение засыпало). Закрываем — откроется новое, и попросим снова.
+            if n >= STALL_RECONNECT
+                && let Some(dev) = self.xfer.wanted.get(&id).cloned()
+                && !self.xfer_active_with(&dev)
+            {
+                tracing_log(&format!("файл {id}: с {dev} ничего не приходит — открываю соединение заново"));
+                self.xfer.stalls.remove(&id);
+                self.close_conn(&dev, "stalled").await;
+                continue;
+            }
             tracing_log(&format!("файл {id}: нет данных {} с — прошу продолжить", STALL.as_secs()));
             if let Err(e) = self.file_request(&id).await {
                 tracing_log(&format!("файл {id}: {e}"));
             }
         }
+        self.saved_tick().await;
     }
 }

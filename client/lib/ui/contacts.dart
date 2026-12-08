@@ -124,7 +124,7 @@ class _ContactsPageState extends State<ContactsPage> with EngineEvents {
               : ListView(children: [
                   for (final c in shown)
                     ListTile(
-                      leading: Avatar('${c['name']}', online: c['online'] == true),
+                      leading: Avatar('${c['name']}', online: c['online'] == true, login: '${c['login']}', avatarId: '${c['avatar'] ?? ''}'),
                       title: Text('${c['name']}'),
                       subtitle: Text(
                         '@${c['login']}${c['verified'] == true ? ' · проверен' : ''}'
@@ -257,7 +257,9 @@ class _ContactScreenState extends State<ContactScreen> with EngineEvents {
       body: c.isEmpty
           ? const Center(child: CircularProgressIndicator())
           : ListView(padding: const EdgeInsets.all(16), children: [
-              Center(child: Avatar('${c['name']}', online: c['online'] == true, size: 84)),
+              Center(
+                  child: Avatar('${c['name']}',
+                      online: c['online'] == true, size: 84, login: '${c['login']}', avatarId: '${c['avatar'] ?? ''}')),
               const SizedBox(height: 12),
               Center(child: Text('${c['name']}', style: Theme.of(context).textTheme.titleLarge)),
               Center(child: Text('@${c['login']}', style: const TextStyle(color: brandMuted))),

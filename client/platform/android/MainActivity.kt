@@ -185,6 +185,17 @@ object Platform {
                     ctx.stopService(Intent(ctx, NetLyroService::class.java))
                     result.success(true)
                 }
+                // Добавление этого устройства: служба держит процесс, пока пользователь пересылает код в
+                // другом приложении (без неё Android усыпляет свёрнутое приложение и рвёт связь с сервером).
+                // Настройку «служба после входа» не трогает.
+                "linkHold" -> {
+                    if (call.argument<Boolean>("on") == true) {
+                        NetLyroService.start(ctx)
+                    } else if (!ctx.getSharedPreferences("netlyro", Context.MODE_PRIVATE).getBoolean("service", false)) {
+                        ctx.stopService(Intent(ctx, NetLyroService::class.java))
+                    }
+                    result.success(true)
+                }
                 "sound" -> {
                     Sounds.play(ctx, call.argument<String>("op") ?: "stop")
                     result.success(true)

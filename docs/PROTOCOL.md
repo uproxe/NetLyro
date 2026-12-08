@@ -87,7 +87,11 @@
 **Первое сообщение** (в течение 15 секунд):
 - `{"t":"auth","token":"…","proto":1}` → `{"user":{"id","login"},"device_id","must_change_password","proto","server_time","otk_count"}`.
   Затем сервер присылает действующие `link.request`.
-- `{"t":"link.auth","link_id":"…","secret":"…"}` — новое устройство; доступен только `link.relay`.
+- `{"t":"link.auth","link_id":"…","secret":"…","seen":0}` — новое устройство; доступны только `link.relay` и
+  `link.cancel`. Если соединение нового устройства оборвалось (приложение свернули, сменилась сеть), запрос
+  ждёт его 5 минут (но не дольше срока запроса): устройство входит снова с тем же секретом и `seen` — сколько
+  сообщений доверенного устройства уже получило, сервер досылает остальные (и одобрение, если оно было без
+  него). Прежнее соединение закрывается с причиной `replaced`.
 
 | Запрос | Поля | Ответ |
 |---|---|---|
@@ -106,8 +110,10 @@
 | `state.put` | `base_version`, `blob` (≤ 64 КБ, зашифровано) | `version`; при конфликте ошибка `conflict` с текущей `version` |
 | `sessions.end_others` | — | — |
 | `password.change` | `old`, `new` | — |
-| `link.relay` | доверенное: `link_id`, `data`; новое: `data` (≤ 32 КБ) | — |
-| `link.approve` | `link_id`, `list`, `sig` (новый список с добавляемым устройством) | `list_version` |
+| `link.relay` | доверенное: `link_id`, `data`; новое: `data` (≤ 32 КБ). Сервер хранит сообщения запроса (до 8 в каждую сторону) и досылает их тому, кто переподключился; повтор того же сообщения подряд не дублируется. Сопряжение ведёт первое доверенное устройство, приславшее `link.relay` (другим — `conflict`) | — |
+| `link.sync` | доверенное, после переподключения: `link_id`, `seen` — дослать сообщения нового устройства после `seen`-го | `count` |
+| `link.cancel` | новое устройство: отменить привязку (запрос удаляется сразу, доверенные получают `link.cancelled`) | — |
+| `link.approve` | `link_id`, `list`, `sig` (новый список с добавляемым устройством); новое устройство может быть ненадолго не на связи — тогда получит одобрение, когда подключится | `list_version` |
 | `link.reject` | `link_id` | — |
 
 Пока у пользователя временный пароль, доступны только `password.change` и `ping` (ошибка `password_change_required`).
@@ -121,11 +127,11 @@
 | `devices.changed` | `user` — изменился список устройств или ключ аккаунта: перечитать `user.get`, проверить подпись |
 | `state.changed` | `version` — другое своё устройство обновило состояние |
 | `link.request` | `link_id`, `device:{id,name,platform,curve,ed}`, `expires_in` |
-| `link.relay` | доверенному: `link_id`, `data`; новому: `data` |
+| `link.relay` | доверенному: `link_id`, `data`, `seq`; новому: `data`, `seq` (номер сообщения в этом направлении, с 1) |
 | `link.approved` | новому устройству: `token`, `device_id`, `user` |
 | `link.rejected` | новому устройству |
 | `link.cancelled` | `link_id` — запрос обработан другим устройством, отменён или истёк |
-| `closed` | `reason`: `revoked`, `replaced`, `session_ended`, `blocked`, `deleted`, `reset`, `restart`, `link_done`, `link_rejected`, `link_expired` |
+| `closed` | `reason`: `revoked`, `replaced`, `session_ended`, `blocked`, `deleted`, `reset`, `restart`, `link_done`, `link_rejected`, `link_expired`, `link_cancelled` |
 
 **Коды ошибок:** `bad_request`, `unauthorized`, `forbidden`, `not_found`, `offline`, `rate_limited`, `conflict`,
 `limit`, `password_change_required`, `unsupported_protocol`, `internal`.

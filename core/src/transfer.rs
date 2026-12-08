@@ -6,6 +6,10 @@
 //! После обрыва получатель смотрит длину `.part`, отбрасывает недописанный кусок, заново
 //! считает SHA-256 записанного и просит продолжить с первого недостающего куска. Если исходный
 //! файл у отправителя изменился (размер или время изменения), передача отменяется.
+//!
+//! Файлы «Избранного» между своими устройствами идут так же, только хранятся зашифрованными:
+//! отправитель читает готовые куски ([`crate::vault::SealedReader`]), получатель пишет их как есть
+//! ([`IncomingFile::open_sealed`]), проверив каждый.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -15,7 +19,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::files::{CHUNK_SIZE, ChunkCipher, FileHasher, FileOffer, sanitize_name, total_chunks};
+use crate::files::{CHUNK_SIZE, ChunkCipher, FileHasher, FileOffer, TAG_SIZE, sanitize_name, total_chunks};
 use crate::util::b64_decode_array;
 use crate::{Error, Result};
 
@@ -95,6 +99,17 @@ impl OutgoingFile {
     }
 }
 
+/// Источник кусков для отправки: `(номер, шифротекст)` по порядку, `None` — конец.
+pub trait ChunkSource: Send {
+    fn next_chunk(&mut self) -> Result<Option<(u64, Vec<u8>)>>;
+}
+
+impl ChunkSource for ChunkReader {
+    fn next_chunk(&mut self) -> Result<Option<(u64, Vec<u8>)>> {
+        ChunkReader::next_chunk(self)
+    }
+}
+
 /// Читает и шифрует куски по порядку.
 pub struct ChunkReader {
     file: File,
@@ -138,12 +153,43 @@ pub struct IncomingFile {
     file: File,
     hasher: FileHasher,
     next: u64,
+    /// В хранилище «Избранного»: на диск идут куски как есть (зашифрованными).
+    sealed: bool,
 }
 
 impl IncomingFile {
     /// Путь `.part` для предложения в каталоге загрузок.
     pub fn part_path(dir: &Path, offer: &FileOffer) -> PathBuf {
         dir.join(format!(".{}.netlyro.part", offer.id))
+    }
+
+    /// Начать приём в хранилище «Избранного» (`dir`) или продолжить по недокачанному: каждый уже
+    /// записанный кусок проверяется заново, испорченный и всё после него отбрасываются.
+    pub fn open_sealed(dir: &Path, offer: &FileOffer) -> Result<Self> {
+        let cipher = offer.cipher()?;
+        std::fs::create_dir_all(dir)?;
+        let part = crate::vault::part_path(dir, &offer.id);
+        let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&part)?;
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(0))?;
+        let mut hasher = FileHasher::new();
+        let (mut next, mut pos) = (0u64, 0u64);
+        while next < cipher.total() {
+            let l = (cipher.plain_len(next) + TAG_SIZE) as u64;
+            if pos + l > len {
+                break;
+            }
+            let mut sealed = vec![0u8; l as usize];
+            file.read_exact(&mut sealed)?;
+            let Ok(plain) = cipher.open(next, &sealed) else { break };
+            hasher.update(&plain);
+            pos += l;
+            next += 1;
+        }
+        file.set_len(pos)?;
+        file.seek(SeekFrom::Start(pos))?;
+        let target = crate::vault::path(dir, &offer.id);
+        Ok(Self { offer: offer.clone(), cipher, part, target, file, hasher, next, sealed: true })
     }
 
     /// Начать приём или продолжить по существующему `.part`.
@@ -177,7 +223,7 @@ impl IncomingFile {
         }
         file.seek(SeekFrom::Start(keep))?;
         let target = unique_target(dir, &sanitize_name(&offer.name));
-        Ok(Self { offer: offer.clone(), cipher, part, target, file, hasher, next })
+        Ok(Self { offer: offer.clone(), cipher, part, target, file, hasher, next, sealed: false })
     }
 
     /// С какого куска продолжать.
@@ -204,7 +250,7 @@ impl IncomingFile {
             return Err(Error::Decrypt(format!("ожидался кусок {}, пришёл {index}", self.next)));
         }
         let plain = Zeroizing::new(self.cipher.open(index, sealed)?);
-        self.file.write_all(&plain)?;
+        self.file.write_all(if self.sealed { sealed } else { &plain[..] })?;
         self.hasher.update(&plain);
         self.next += 1;
         Ok(true)
@@ -228,6 +274,10 @@ impl IncomingFile {
             let _ = std::fs::remove_file(&self.part);
             return Err(Error::Decrypt("контрольная сумма файла не совпала — файл удалён".into()));
         }
+        if self.sealed && self.target.exists() {
+            // Копия уже была (приняли заново) — заменить.
+            std::fs::remove_file(&self.target)?;
+        }
         std::fs::rename(&self.part, &self.target)?;
         Ok(self.target)
     }
@@ -241,7 +291,7 @@ impl IncomingFile {
 }
 
 /// Имя без совпадения с существующим файлом: «отчёт.pdf», «отчёт (2).pdf»…
-fn unique_target(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn unique_target(dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
     if !p.exists() {
         return p;

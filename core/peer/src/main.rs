@@ -10,11 +10,13 @@
 //! netlyro-peer run --server HOST:PORT --data КАТАЛОГ --password ПАРОЛЬ --peer ЛОГИН [--download КАТАЛОГ]
 //!     [--send-messages N [--tag МЕТКА]] [--expect-messages N [--expect-tag МЕТКА]]
 //!     [--expect-own N --own-tag МЕТКА] [--send-file ПУТЬ] [--expect-file] [--notes N]
+//!     [--saved-file ПУТЬ [--saved-delay СЕКУНДЫ]] [--expect-saved-files N] [--avatar ФАЙЛ] [--expect-peer-avatar]
 //!     [--approve-qr ФАЙЛ --approve-code ФАЙЛ] [--stop-file ФАЙЛ]
 //!     [--call СЕКУНДЫ] [--answer-calls | --decline-calls] [--expect-calls N [--expect-call-result ИТОГ]]
 //!     [--bind IP] [--relay-only] [--timeout СЕКУНДЫ] [--report ФАЙЛ.json]
 //! netlyro-peer link --server HOST:PORT [--fp ОТПЕЧАТОК] --data КАТАЛОГ --login ЛОГИН --password ПАРОЛЬ
-//!     --qr-file ФАЙЛ --code-file ФАЙЛ --peer ЛОГИН [--expect-history N] [--expect-notes N] [--report ФАЙЛ.json]
+//!     --qr-file ФАЙЛ --code-file ФАЙЛ --peer ЛОГИН [--expect-history N] [--expect-notes N]
+//!     [--expect-saved-files N] [--expect-own-avatar] [--report ФАЙЛ.json]
 //! ```
 
 mod app;
@@ -140,6 +142,11 @@ async fn real_main() -> Result<i32, String> {
                 send_file: a.path("send-file"),
                 expect_file: a.get("expect-file").is_some(),
                 notes: a.num("notes", 0)? as u32,
+                saved_file: a.path("saved-file"),
+                saved_delay: Duration::from_secs(a.num("saved-delay", 0)?),
+                expect_saved_files: a.num("expect-saved-files", 0)? as u32,
+                avatar: a.path("avatar"),
+                expect_peer_avatar: a.get("expect-peer-avatar").is_some(),
                 approve_qr: a.path("approve-qr"),
                 approve_code: a.path("approve-code"),
                 stop_file: a.path("stop-file"),
@@ -166,6 +173,8 @@ async fn real_main() -> Result<i32, String> {
                 peer: a.need("peer")?.to_owned(),
                 expect_history: a.num("expect-history", 0)? as u32,
                 expect_notes: a.num("expect-notes", 0)? as u32,
+                expect_saved_files: a.num("expect-saved-files", 0)? as u32,
+                expect_own_avatar: a.get("expect-own-avatar").is_some(),
                 timeout,
             };
             let report = app::link(client, o).await;

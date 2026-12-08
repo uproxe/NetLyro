@@ -226,9 +226,15 @@ impl Server {
         self.open_ws(json!({"t": "auth", "token": token, "proto": PROTO})).await
     }
 
-    /// WebSocket нового устройства в процессе привязки.
-    pub async fn connect_link_ws(&self, link_id: &str, secret: &str) -> Result<(Ws, Value, mpsc::Receiver<Value>)> {
-        self.open_ws(json!({"t": "link.auth", "link_id": link_id, "secret": secret})).await
+    /// WebSocket нового устройства в процессе привязки. `seen` — сколько сообщений доверенного устройства
+    /// уже получено (при переподключении сервер досылает остальные).
+    pub async fn connect_link_ws(
+        &self,
+        link_id: &str,
+        secret: &str,
+        seen: u64,
+    ) -> Result<(Ws, Value, mpsc::Receiver<Value>)> {
+        self.open_ws(json!({"t": "link.auth", "link_id": link_id, "secret": secret, "seen": seen})).await
     }
 
     async fn open_ws(&self, first: Value) -> Result<(Ws, Value, mpsc::Receiver<Value>)> {

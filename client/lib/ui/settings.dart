@@ -1,5 +1,7 @@
-// Настройки: аккаунт, личная ссылка, папка загрузок, автоочистка, пароль, выход.
+// Настройки: аккаунт и фото, личная ссылка, папка загрузок, файлы Избранного и место на устройстве, автоочистка,
+// пароль, выход.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -7,12 +9,14 @@ import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../core/audio.dart';
+import '../core/avatars.dart';
 import '../core/background.dart';
 import '../core/bridge.dart';
 import '../core/platform.dart';
 import 'audio_devices.dart';
 import 'common.dart';
 import 'home.dart';
+import 'log.dart';
 
 /// Смена пароля. `forced` — администратор выдал временный пароль: без смены сервер не работает.
 Future<void> changePasswordDialog(BuildContext context, {bool forced = false}) async {
@@ -77,12 +81,17 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
   Map<String, dynamic> settings = {};
   String link = '';
   Map<String, bool> perms = {};
+  /// Место, занятое на этом устройстве (`storage.info`).
+  Map<String, dynamic> storage = {};
 
   @override
   void initState() {
     super.initState();
     _load();
     listen('state', (_) => _load());
+    listen('message', (v) {
+      if (v['msg']?['chat'] == savedChat) _loadStorage();
+    });
     if (isPhone) {
       WidgetsBinding.instance.addObserver(this);
       _perms();
@@ -211,6 +220,162 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
         });
       }
     } catch (_) {}
+    await _loadStorage();
+  }
+
+  Future<void> _loadStorage() async {
+    try {
+      final st = await Engine.I.reqMap('storage.info');
+      if (mounted) setState(() => storage = st);
+    } catch (_) {}
+  }
+
+  // ---------- фото профиля ----------
+
+  Future<void> _refreshState() async {
+    try {
+      AppState.I.set(await Engine.I.reqMap('state'));
+    } catch (_) {}
+  }
+
+  Future<void> _avatarMenu() async {
+    final has = '${AppState.I.state['account']?['avatar'] ?? ''}'.isNotEmpty;
+    final v = await showModalBottomSheet<String>(
+      context: context,
+      builder: (c) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.photo_outlined),
+            title: Text(has ? 'Сменить фото' : 'Поставить фото'),
+            onTap: () => Navigator.pop(c, 'pick'),
+          ),
+          if (has)
+            ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('Убрать фото'),
+              onTap: () => Navigator.pop(c, 'remove'),
+            ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 16),
+            child: Text(
+              'Фото видят ваши собеседники и ваши устройства. Оно передаётся им напрямую, а на сервере не хранится.',
+              style: TextStyle(color: brandMuted, fontSize: 12),
+            ),
+          ),
+        ]),
+      ),
+    );
+    if (v == 'pick') {
+      await _pickAvatar();
+    } else if (v == 'remove') {
+      await guard(() => Engine.I.req('profile.avatar', {'data': ''}));
+      await _refreshState();
+    }
+  }
+
+  Future<void> _pickAvatar() async {
+    final files = await FilePicker.pickFiles(dialogTitle: 'Фото профиля', type: FileType.image);
+    if (files.isEmpty) return;
+    final p = files.first.path;
+    if (p == null) {
+      toast('Не удалось прочитать картинку.');
+      return;
+    }
+    final jpg = await prepareAvatar(await File(p).readAsBytes());
+    if (jpg == null) {
+      toast('Не получилось прочитать картинку — подойдёт фото JPEG, PNG, WebP или GIF.');
+      return;
+    }
+    final r = await guard(() => Engine.I.req('profile.avatar', {'data': base64Encode(jpg)}));
+    if (r != null) toast('Фото обновлено');
+    await _refreshState();
+  }
+
+  // ---------- место на устройстве ----------
+
+  List<Widget> _storageSection() {
+    final saved = (storage['saved_bytes'] as num?)?.toInt() ?? 0;
+    final files = (storage['saved_files'] as num?)?.toInt() ?? 0;
+    final temp = (storage['temp_bytes'] as num?)?.toInt() ?? 0;
+    return [
+      const SectionTitle('Избранное и место на устройстве'),
+      SwitchListTile(
+        secondary: const Icon(Icons.download_for_offline_outlined),
+        title: const Text('Скачивать файлы Избранного автоматически'),
+        subtitle: const Text('Файлы, положенные в Избранное на других ваших устройствах, скачиваются сюда сами, '
+            'когда устройства одновременно в сети. Выключено — по кнопке «Скачать» у файла'),
+        value: settings['saved_auto'] != false,
+        onChanged: (v) => _set({'saved_auto': v}),
+      ),
+      ListTile(
+        leading: const Icon(Icons.storage_outlined),
+        title: const Text('Файлы Избранного на этом устройстве'),
+        subtitle: Text(files == 0
+            ? 'Нет'
+            : '$files ${_plural(files, 'файл', 'файла', 'файлов')} · ${formatSize(saved)}'
+                '${temp > 0 ? ' · временные ${formatSize(temp)}' : ''}'),
+      ),
+      ListTile(
+        leading: const Icon(Icons.cleaning_services_outlined),
+        title: const Text('Очистить данные'),
+        subtitle: const Text('Убрать с этого устройства копии файлов Избранного и временные файлы. '
+            'Переписка и заметки остаются'),
+        onTap: _clearData,
+      ),
+    ];
+  }
+
+  String _plural(int n, String one, String few, String many) {
+    final m10 = n % 10, m100 = n % 100;
+    if (m10 == 1 && m100 != 11) return one;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+    return many;
+  }
+
+  Future<void> _clearData() async {
+    await _loadStorage();
+    if (!mounted) return;
+    final unique = (storage['unique_bytes'] as num?)?.toInt() ?? 0;
+    final uniqueFiles = (storage['unique_files'] as num?)?.toInt() ?? 0;
+    final total = ((storage['saved_bytes'] as num?)?.toInt() ?? 0) + ((storage['temp_bytes'] as num?)?.toInt() ?? 0);
+    var withUnique = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => AlertDialog(
+          title: const Text('Очистить данные?'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('С этого устройства будут убраны копии файлов Избранного, которые есть на других ваших '
+                'устройствах, недокачанные и временные файлы (до ${formatSize(total - unique)}). '
+                'Переписка, заметки и записи о файлах остаются — убранные файлы можно скачать снова '
+                'с другого своего устройства.\n\nФайлы, принятые в переписке и сохранённые в папку загрузок, '
+                'не трогаются.'),
+            if (uniqueFiles > 0) ...[
+              const SizedBox(height: 12),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: withUnique,
+                onChanged: (v) => set(() => withUnique = v == true),
+                title: Text('И файлы, которые есть только здесь ($uniqueFiles, ${formatSize(unique)})'),
+                subtitle: const Text('Они пропадут навсегда: на сервере копий нет', style: TextStyle(color: Colors.amber)),
+              ),
+            ],
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Очистить')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    final r = await guard(() => Engine.I.reqMap('storage.clear', {'unique': withUnique}));
+    if (r != null) {
+      final kept = (r['kept_unique'] as num?)?.toInt() ?? 0;
+      toast('Освобождено ${formatSize((r['freed'] as num?)?.toInt() ?? 0)}'
+          '${kept > 0 ? '. Оставлены файлы, которые есть только здесь: $kept' : ''}');
+    }
+    await _loadStorage();
   }
 
   Future<void> _set(Map<String, dynamic> body) async {
@@ -275,9 +440,16 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
           final a = (AppState.I.state['account'] as Map?) ?? {};
           return ListView(children: [
             ListTile(
-              leading: Avatar('${a['login'] ?? ''}', size: 48),
+              leading: Avatar('${a['login'] ?? ''}',
+                  size: 48, login: '${a['login'] ?? ''}', avatarId: '${a['avatar'] ?? ''}'),
               title: Text('@${a['login'] ?? ''}', style: const TextStyle(fontSize: 18)),
               subtitle: Text('${a['server'] ?? ''} · ${AppState.I.connected ? 'на связи' : 'нет связи'}'),
+              trailing: IconButton(
+                tooltip: 'Фото профиля',
+                icon: const Icon(Icons.photo_camera_outlined),
+                onPressed: _avatarMenu,
+              ),
+              onTap: _avatarMenu,
             ),
             const SectionTitle('Собеседникам'),
             ListTile(
@@ -301,6 +473,7 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
               onTap: isDesktop ? _pickFolder : null,
               trailing: isDesktop ? const Icon(Icons.edit_outlined) : null,
             ),
+            ..._storageSection(),
             const SectionTitle('Автоочистка (на всех ваших устройствах)'),
             SwitchListTile(
               secondary: const Icon(Icons.auto_delete_outlined),
@@ -336,6 +509,12 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
               title: Text('NetLyro'),
               subtitle: Text('Сообщения, файлы и звонки — напрямую между устройствами, со сквозным шифрованием. '
                   'Сервер не хранит ни сообщений, ни файлов, ни звонков.'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.receipt_long_outlined),
+              title: const Text('Журнал работы'),
+              subtitle: const Text('Что происходило с соединениями и файлами — если что-то не работает'),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const LogScreen())),
             ),
             const SizedBox(height: 24),
           ]);

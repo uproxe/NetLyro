@@ -109,7 +109,7 @@ class _CallViewState extends State<_CallView> {
               padding: const EdgeInsets.all(24),
               child: Column(children: [
                 const Spacer(flex: 2),
-                Avatar(name, size: 96),
+                Avatar(name, size: 96, login: '${c['peer'] ?? ''}', avatarId: '?'),
                 const SizedBox(height: 20),
                 Text(name,
                     style: Theme.of(context).textTheme.headlineSmall, textAlign: TextAlign.center, maxLines: 2),

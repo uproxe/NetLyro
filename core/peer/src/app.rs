@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use netlyro_core::engine::{self, Config, EngineHandle, KeySource, Output};
 use netlyro_core::files::CHUNK_SIZE;
 use netlyro_core::store::SAVED_CHAT as SAVED;
+use netlyro_core::util::b64;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
@@ -34,6 +35,14 @@ pub struct Report {
     pub approved_device: bool,
     /// Заметок в «Избранном» (записанных этим запуском, включая сохранённое из переписки).
     pub notes: u32,
+    /// Отпечаток своей аватарки и аватарки собеседника (пустой — нет).
+    pub avatar: String,
+    pub peer_avatar: String,
+    /// Файлов «Избранного» здесь (скачанных или своих), куда расшифрован последний и за сколько секунд от
+    /// запуска он скачался.
+    pub saved_files: u32,
+    pub saved_export: String,
+    pub saved_seconds: f64,
     pub calls: Vec<CallReport>,
     pub seconds: f64,
 }
@@ -82,6 +91,16 @@ pub struct Opts {
     pub expect_file: bool,
     /// Записать столько заметок в «Избранное» (первую — изменить) и сохранить туда одно сообщение переписки.
     pub notes: u32,
+    /// Положить этот файл в «Избранное» (через столько секунд после запуска — когда свои устройства уже
+    /// на связи).
+    pub saved_file: Option<PathBuf>,
+    pub saved_delay: Duration,
+    /// Дождаться стольких файлов «Избранного» здесь и расшифровать последний.
+    pub expect_saved_files: u32,
+    /// Поставить себе аватарку из этого файла.
+    pub avatar: Option<PathBuf>,
+    /// Дождаться аватарки собеседника.
+    pub expect_peer_avatar: bool,
     pub approve_qr: Option<PathBuf>,
     pub approve_code: Option<PathBuf>,
     pub stop_file: Option<PathBuf>,
@@ -288,6 +307,30 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
         marks.insert("notes".into(), true);
         save_marks(data, &marks)?;
     }
+    if let Some(p) = &o.avatar
+        && !marks.get("avatar").copied().unwrap_or(false)
+    {
+        let img = std::fs::read(p).map_err(|e| format!("аватарка {}: {e}", p.display()))?;
+        c.req("profile.avatar", json!({"data": b64(img)})).await?;
+        marks.insert("avatar".into(), true);
+        save_marks(data, &marks)?;
+        log("аватарка поставлена");
+    }
+    let st = c.req("state", json!({})).await?;
+    rep.avatar = st["account"]["avatar"].as_str().unwrap_or_default().to_owned();
+    if let Some(p) = &o.saved_file {
+        let key = format!("saved:{}", p.display());
+        if !marks.get(&key).copied().unwrap_or(false) {
+            if !o.saved_delay.is_zero() {
+                log(format!("через {} с кладу файл в Избранное", o.saved_delay.as_secs()));
+                tokio::time::sleep(o.saved_delay).await;
+            }
+            c.req("files.send", json!({"chat": SAVED, "path": p.display().to_string()})).await?;
+            marks.insert(key, true);
+            save_marks(data, &marks)?;
+            log(format!("файл {} кладётся в Избранное", p.display()));
+        }
+    }
     if let Some(p) = &o.send_file {
         let key = format!("file:{}", p.display());
         if !marks.get(&key).copied().unwrap_or(false) {
@@ -305,6 +348,7 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
     let mut link_accepted = false;
     let mut done_at: Option<Instant> = None;
     let mut last_check = Instant::now() - Duration::from_secs(1);
+    let mut export_asked = false;
     loop {
         if Instant::now() > deadline {
             return Err("тайм-аут".into());
@@ -346,6 +390,8 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
                     rep.approved_device = true;
                 }
                 "link.error" => return Err(format!("привязка: {}", ev["message"])),
+                "file.exported" => rep.saved_export = ev["path"].as_str().unwrap_or_default().to_owned(),
+                "file.error" if ev["id"].is_string() => return Err(format!("файл Избранного: {}", ev["message"])),
                 "call" => calls.on_event(c, o, rep, &ev["call"]).await?,
                 "closed" | "revoked" => log(format!("событие {}: {ev}", ev["e"])),
                 _ => {}
@@ -356,11 +402,19 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
             (&o.approve_qr, &o.approve_code, &link_id, link_accepted)
             && let Ok(qr) = std::fs::read_to_string(qr_file)
         {
-            let r = c.req("link.accept", json!({"link_id": id, "code": qr.trim()})).await?;
-            let code = r["check_code"].as_str().unwrap_or_default();
-            write_atomic(code_file, code)?;
-            log(format!("QR-код принят, проверочный код {code}"));
-            link_accepted = true;
+            // Сразу после обрыва связи с сервером (его устраивает испытание) движок ещё переподключается.
+            match c.req("link.accept", json!({"link_id": id, "code": qr.trim()})).await {
+                Ok(r) => {
+                    let code = r["check_code"].as_str().unwrap_or_default();
+                    write_atomic(code_file, code)?;
+                    log(format!("QR-код принят, проверочный код {code}"));
+                    link_accepted = true;
+                }
+                Err(e) => {
+                    log(format!("QR-код пока не принят: {e} — повторю"));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
         }
         calls.tick(c, o).await;
         if last_check.elapsed() < Duration::from_millis(500) {
@@ -433,11 +487,51 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
             }
         }
 
+        if o.expect_peer_avatar && rep.peer_avatar.is_empty() {
+            let cs = c.req("contacts.list", json!({})).await?;
+            rep.peer_avatar = cs
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|x| x["login"] == o.peer.as_str())
+                .and_then(|x| x["avatar"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            if !rep.peer_avatar.is_empty() {
+                log(format!("аватарка {} получена", o.peer));
+            }
+        }
+
+        // Файлы «Избранного»: скачались со своего устройства сами; последний — расшифровать и сверить.
+        if o.expect_saved_files > 0 && rep.saved_export.is_empty() {
+            let notes = c.req("messages.list", json!({"chat": SAVED, "limit": 500})).await?;
+            let done: Vec<(i64, String)> = notes
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| m["kind"] == "file" && m["file"]["state"] == "done")
+                .filter_map(|m| Some((m["ts"].as_i64().unwrap_or(0), m["file"]["id"].as_str()?.to_owned())))
+                .collect();
+            rep.saved_files = done.len() as u32;
+            if rep.saved_files >= o.expect_saved_files
+                && !export_asked
+                && let Some((_, id)) = done.iter().max()
+            {
+                rep.saved_seconds = started.elapsed().as_secs_f64();
+                log(format!("файлов Избранного здесь: {}, расшифровываю последний", rep.saved_files));
+                c.req("files.export", json!({"id": id, "purpose": "save"})).await?;
+                export_asked = true;
+            }
+        }
+        let saved_ok = o.expect_saved_files == 0 || !rep.saved_export.is_empty();
+
         let calls_ok =
             rep.calls.iter().filter(|r| o.expect_call_result.is_empty() || r.result == o.expect_call_result).count()
                 as u32
                 >= o.expect_calls;
         let finished = calls_ok
+            && saved_ok
+            && (!o.expect_peer_avatar || !rep.peer_avatar.is_empty())
             && rep.messages_delivered >= o.send_messages
             && rep.messages_received >= o.expect_messages
             && rep.own_from_other_device >= o.expect_own
@@ -579,8 +673,15 @@ pub struct LinkReport {
     /// Заметок «Избранного», пришедших от своего устройства, и есть ли среди них изменённая.
     pub notes: u32,
     pub notes_edited: bool,
+    /// Файлов «Избранного», скачанных со своего устройства, и куда расшифрован первый.
+    pub saved_files: u32,
+    pub saved_export: String,
+    /// Отпечаток своей аватарки, пришедшей от своего устройства.
+    pub own_avatar: String,
     pub link_seconds: f64,
     pub history_seconds: f64,
+    /// Сколько раз во время привязки связь с сервером обрывалась и восстанавливалась.
+    pub link_reconnects: u32,
     pub connections: Vec<ConnReport>,
 }
 
@@ -596,6 +697,10 @@ pub struct LinkOpts {
     pub expect_history: u32,
     /// Сколько заметок «Избранного» должно прийти (одна из них — изменённая).
     pub expect_notes: u32,
+    /// Сколько файлов «Избранного» должно скачаться со своего устройства (первый — расшифровать в загрузки).
+    pub expect_saved_files: u32,
+    /// Дождаться своей аватарки от своего устройства.
+    pub expect_own_avatar: bool,
     pub timeout: Duration,
 }
 
@@ -631,6 +736,11 @@ async fn link_inner(c: &mut Client, o: &LinkOpts, rep: &mut LinkReport, started:
             match ev["e"].as_str().unwrap_or_default() {
                 "link.need_code" => need_code = true,
                 "link.done" => rep.linked = true,
+                "link.net" if ev["online"] == false => log("связь с сервером прервалась — движок переподключается"),
+                "link.net" => {
+                    rep.link_reconnects += 1;
+                    log("снова на связи с сервером, привязка продолжается");
+                }
                 "link.error" | "link.rejected" => return Err(format!("привязка: {}", ev["message"])),
                 _ => {}
             }
@@ -650,6 +760,7 @@ async fn link_inner(c: &mut Client, o: &LinkOpts, rep: &mut LinkReport, started:
 
     // Контакты — из зашифрованного состояния аккаунта на сервере; история — от своих устройств.
     let t0 = Instant::now();
+    let mut export_asked = false;
     while Instant::now() < deadline {
         if !rep.contacts_synced {
             let cs = c.req("contacts.list", json!({})).await?;
@@ -663,7 +774,25 @@ async fn link_inner(c: &mut Client, o: &LinkOpts, rep: &mut LinkReport, started:
             rep.notes = notes.len() as u32;
             rep.notes_edited = notes.iter().any(|m| m["edited"] == true && m["text"] == "заметка 1 (изменена)");
             let notes_ok = o.expect_notes == 0 || (rep.notes >= o.expect_notes && rep.notes_edited);
-            if rep.history >= o.expect_history && notes_ok {
+            // Файлы «Избранного»: скачались со своего устройства сами (автоскачивание включено сразу).
+            let done: Vec<String> = notes
+                .iter()
+                .filter(|m| m["kind"] == "file" && m["file"]["state"] == "done")
+                .filter_map(|m| m["file"]["id"].as_str().map(str::to_owned))
+                .collect();
+            rep.saved_files = done.len() as u32;
+            if o.expect_saved_files > 0 && rep.saved_files >= o.expect_saved_files && !export_asked {
+                log(format!("файлов Избранного скачано: {}, расшифровываю первый", rep.saved_files));
+                c.req("files.export", json!({"id": done[0], "purpose": "save"})).await?;
+                export_asked = true;
+            }
+            let saved_ok = o.expect_saved_files == 0 || !rep.saved_export.is_empty();
+            if o.expect_own_avatar && rep.own_avatar.is_empty() {
+                let st = c.req("state", json!({})).await?;
+                rep.own_avatar = st["account"]["avatar"].as_str().unwrap_or_default().to_owned();
+            }
+            let avatar_ok = !o.expect_own_avatar || !rep.own_avatar.is_empty();
+            if rep.history >= o.expect_history && notes_ok && saved_ok && avatar_ok {
                 rep.history_seconds = t0.elapsed().as_secs_f64();
                 log(format!("история получена: {} сообщений за {:.1} с", rep.history, rep.history_seconds));
                 // Даём подтвердить последнюю пачку.
@@ -672,11 +801,26 @@ async fn link_inner(c: &mut Client, o: &LinkOpts, rep: &mut LinkReport, started:
                 return Ok(());
             }
         }
-        while c.next(Duration::from_millis(300)).await.is_some() {}
+        while let Some(ev) = c.next(Duration::from_millis(300)).await {
+            match ev["e"].as_str().unwrap_or_default() {
+                "file.exported" => rep.saved_export = ev["path"].as_str().unwrap_or_default().to_owned(),
+                "file.error" => return Err(format!("файл Избранного: {}", ev["message"])),
+                _ => {}
+            }
+        }
     }
     Err(format!(
-        "тайм-аут: контакты {}, история {} из {}, заметки {} из {} (изменённая: {})",
-        rep.contacts_synced, rep.history, o.expect_history, rep.notes, o.expect_notes, rep.notes_edited
+        "тайм-аут: контакты {}, история {} из {}, заметки {} из {} (изменённая: {}), файлов Избранного {} из {}, \
+         своя аватарка: {}",
+        rep.contacts_synced,
+        rep.history,
+        o.expect_history,
+        rep.notes,
+        o.expect_notes,
+        rep.notes_edited,
+        rep.saved_files,
+        o.expect_saved_files,
+        if rep.own_avatar.is_empty() { "нет" } else { "есть" }
     ))
 }
 

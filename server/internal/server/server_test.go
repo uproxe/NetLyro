@@ -672,6 +672,115 @@ func TestDeviceLinkFlow(t *testing.T) {
 	}
 }
 
+// Новое устройство на время сопряжения отключается (приложение свернули, пропала сеть): запрос не
+// отменяется, сообщения доверенного устройства и одобрение приходят, когда оно подключится снова;
+// доверенное устройство после переподключения получает пропущенное по link.sync.
+func TestDeviceLinkReconnect(t *testing.T) {
+	e := newEnv(t, RegOpen)
+	u := newUser("vera")
+	e.mustRegister(u)
+	w := e.connect(u.devs[0])
+	d := newDev()
+	_, m := e.post("/api/v1/link/start", map[string]any{"login": u.login, "password": u.pass, "device": d.in("телефон")})
+	linkID, secret := m["link_id"].(string), m["secret"].(string)
+	w.wait("link.request")
+	auth := func(seen int) *tWS {
+		t.Helper()
+		nw, _, err := e.dial(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r := nw.req(map[string]any{"t": "link.auth", "link_id": linkID, "secret": secret, "seen": seen}); r["t"] != "ok" {
+			t.Fatalf("link.auth (seen %d): %v", seen, r)
+		}
+		return nw
+	}
+	nw := auth(0)
+	_ = nw.c.Close()
+	time.Sleep(300 * time.Millisecond) // сервер замечает обрыв
+	// Доверенное устройство отвечает, пока нового нет на связи: сообщение ждёт его; повтор не дублируется.
+	for range 2 {
+		if r := w.req(map[string]any{"t": "link.relay", "link_id": linkID, "data": "aW5pdA"}); r["t"] != "ok" {
+			t.Fatalf("сообщение без нового устройства: %v", r)
+		}
+	}
+	nw = auth(0)
+	if got := nw.wait("link.relay"); got["data"] != "aW5pdA" || got["seq"] != float64(1) {
+		t.Fatalf("досланное сообщение: %v", got)
+	}
+	// Ещё одно подключение (seen=1): полученное не повторяется, прежнее соединение закрывается.
+	nw2 := auth(1)
+	nw.closed()
+	if r := nw2.req(map[string]any{"t": "link.relay", "data": "Y29uZmlybQ"}); r["t"] != "ok" {
+		t.Fatalf("сообщение от нового: %v", r)
+	}
+	if got := w.wait("link.relay"); got["data"] != "Y29uZmlybQ" || got["seq"] != float64(1) {
+		t.Fatalf("сообщение нового устройства: %v", got)
+	}
+	// Доверенное устройство переподключилось: запрос снова приходит, пропущенное — по link.sync.
+	w2 := e.connect(u.devs[0])
+	if got := w2.wait("link.request"); got["link_id"] != linkID {
+		t.Fatalf("запрос после переподключения: %v", got)
+	}
+	if r := w2.req(map[string]any{"t": "link.sync", "link_id": linkID, "seen": 0}); r["t"] != "ok" || r["count"] != float64(1) {
+		t.Fatalf("link.sync: %v", r)
+	}
+	if got := w2.wait("link.relay"); got["data"] != "Y29uZmlybQ" {
+		t.Fatalf("досланное доверенному: %v", got)
+	}
+	// Другое устройство аккаунта не может вмешаться в чужое сопряжение.
+	d2 := e.linkDevice(u, w2)
+	w3 := e.connect(d2)
+	if r := w3.req(map[string]any{"t": "link.relay", "link_id": linkID, "data": "eA"}); r["code"] != ErrCodeConflict {
+		t.Fatalf("сопряжение перехвачено другим устройством: %v", r)
+	}
+	// Одобрение, пока нового устройства нет на связи, — оно получит его при подключении.
+	_ = nw2.c.Close()
+	time.Sleep(300 * time.Millisecond)
+	devs := append(append([]*tDev{}, u.devs...), d)
+	l, sig := u.list(u.ver+1, devs...)
+	if r := w2.req(map[string]any{"t": "link.approve", "link_id": linkID, "list": l, "sig": sig}); r["t"] != "ok" {
+		t.Fatalf("одобрение без нового устройства: %v", r)
+	}
+	nw3 := auth(1)
+	ap := nw3.wait("link.approved")
+	nw3.closed()
+	d.token = ap["token"].(string)
+	u.devs, u.ver = devs, u.ver+1
+	e.connect(d)
+	// Запрос завершён: подключиться к нему снова нельзя.
+	nw4, _, _ := e.dial(nil)
+	if r := nw4.req(map[string]any{"t": "link.auth", "link_id": linkID, "secret": secret}); r["code"] != ErrCodeUnauthorized {
+		t.Fatalf("завершённый запрос доступен: %v", r)
+	}
+}
+
+// Новое устройство отменило привязку: запрос удаляется сразу, доверенные устройства узнают об этом.
+func TestDeviceLinkCancelByNew(t *testing.T) {
+	e := newEnv(t, RegOpen)
+	u := newUser("gleb")
+	e.mustRegister(u)
+	w := e.connect(u.devs[0])
+	d := newDev()
+	_, m := e.post("/api/v1/link/start", map[string]any{"login": u.login, "password": u.pass, "device": d.in("телефон")})
+	linkID, secret := m["link_id"].(string), m["secret"].(string)
+	w.wait("link.request")
+	nw, _, _ := e.dial(nil)
+	if r := nw.req(map[string]any{"t": "link.auth", "link_id": linkID, "secret": secret}); r["t"] != "ok" {
+		t.Fatal(r)
+	}
+	if r := nw.req(map[string]any{"t": "link.cancel"}); r["t"] != "ok" {
+		t.Fatalf("link.cancel: %v", r)
+	}
+	if got := w.wait("link.cancelled"); got["link_id"] != linkID {
+		t.Fatalf("отмена: %v", got)
+	}
+	nw.closed()
+	if r := w.req(map[string]any{"t": "link.relay", "link_id": linkID, "data": "eA"}); r["code"] != ErrCodeNotFound {
+		t.Fatalf("отменённый запрос жив: %v", r)
+	}
+}
+
 func TestDeviceLinkRejectAndBadApprove(t *testing.T) {
 	e := newEnv(t, RegOpen)
 	u := newUser("oleg")

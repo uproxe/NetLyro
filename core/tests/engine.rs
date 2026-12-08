@@ -146,6 +146,22 @@ fn журнал_по_водяным_знакам() {
 }
 
 #[test]
+fn аватарка_в_журнале_остаётся_последняя() {
+    // Новая аватарка убирает прежние события «av», но не саму себя — даже если её время меньше текущего
+    // (запись в базу заняла время): иначе аватарка не дойдёт до своих устройств.
+    let s = store();
+    let db = Db(&s);
+    db.journal_add(&ev("a", 1, "av", "avatar")).unwrap();
+    db.journal_add(&ev("b", 1, "av", "avatar")).unwrap();
+    db.journal_add(&ev("a", 2, "m", "m2")).unwrap();
+    db.journal_add(&ev("a", 3, "av", "avatar")).unwrap();
+    assert_eq!(db.journal_prune_kind_except("av", "a", 3).unwrap(), 2);
+    let all: Vec<(String, i64)> =
+        db.journal_after(&HashMap::new(), 100).unwrap().into_iter().map(|e| (e.source, e.seq)).collect();
+    assert_eq!(all, vec![("a".to_owned(), 2), ("a".to_owned(), 3)]);
+}
+
+#[test]
 fn очередь_доставки() {
     let s = store();
     let db = Db(&s);
@@ -323,6 +339,18 @@ fn движок_без_аккаунта() {
         );
         assert!(h.request("messages.save", json!({"id": "нет"})).await.is_err());
         assert!(h.request("files.send", json!({"chat": SAVED_CHAT, "path": "/etc/hostname"})).await.is_err());
+        let st = h.request("storage.info", json!({})).await.unwrap();
+        assert_eq!(st["saved_files"], 0);
+        assert_eq!(st["auto"], true, "автоскачивание Избранного включено сразу");
+        assert_eq!(h.request("settings.get", json!({})).await.unwrap()["saved_auto"], true);
+        assert!(h.request("avatars.get", json!({"login": "bob"})).await.is_err(), "нет аккаунта");
+        // «Журнал работы»: последние строки движка и версия.
+        engine::tracing_log("проверка журнала");
+        let log = h.request("log.get", json!({})).await.unwrap();
+        assert_eq!(log["version"], env!("CARGO_PKG_VERSION"));
+        let lines = log["lines"].as_array().unwrap();
+        assert!(lines.iter().any(|l| l["s"] == "проверка журнала" && l["t"].as_u64().unwrap_or(0) > 0), "{log}");
+        assert!(h.request("link.cancel", json!({})).await.is_ok(), "отмена без привязки — не ошибка");
         assert!(h.request("нет.такого", json!({})).await.is_err());
         let s = h.request("settings.get", json!({})).await.unwrap();
         assert!(s["download_dir"].as_str().unwrap().ends_with("downloads"));

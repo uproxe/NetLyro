@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"sort"
 	"sync"
 	"time"
@@ -19,6 +20,11 @@ const (
 	sendBuffer      = 64  // сообщений в очереди на отправку одному клиенту
 	linkTTL         = 10 * time.Minute
 	maxPendingLinks = 20
+	// linkGrace — сколько запрос ждёт новое устройство, если оно отключилось (приложение свернули,
+	// пропала сеть). Вернувшись, оно подключается к тому же запросу и получает то, что пришло без него.
+	linkGrace = 5 * time.Minute
+	// maxLinkMsgs — сообщений сопряжения в каждую сторону (по протоколу их два).
+	maxLinkMsgs = 8
 )
 
 // Client — одно соединение WebSocket (одно устройство или новое устройство в режиме сопряжения).
@@ -87,6 +93,7 @@ func (c *Client) kick(reason string) {
 }
 
 // Link — запрос на добавление нового устройства. Живёт 10 минут только в памяти.
+// Поля после Created меняются только под Hub.mu.
 type Link struct {
 	ID         string
 	secretHash []byte
@@ -94,8 +101,14 @@ type Link struct {
 	Login      string
 	Device     Device
 	Created    time.Time
-	conn       *Client // новое устройство
-	peer       *Client // доверенное устройство, которое ведёт сопряжение
+	conn       *Client   // новое устройство (nil — отключилось и, возможно, вернётся)
+	lost       time.Time // когда новое устройство отключилось
+	peerDev    string    // доверенное устройство, которое ведёт сопряжение
+	// Сообщения сопряжения по порядку (номер — индекс + 1): потерянное при обрыве досылается.
+	toNew     []string
+	toTrusted []string
+	// Одобрено, пока новое устройство было не на связи: получит, когда подключится.
+	approved map[string]any
 }
 
 // Hub — подключённые устройства, подписки на статус и запросы на добавление устройств.
@@ -189,20 +202,12 @@ func (h *Hub) unregister(c *Client) {
 	c.watching = nil
 	link := c.link
 	c.mu.Unlock()
-	var cancelled []*Link
-	if link != nil && h.links[link.ID] == link { // новое устройство ушло — запрос отменяется
-		delete(h.links, link.ID)
-		cancelled = append(cancelled, link)
-	}
-	for _, l := range h.links { // ушло доверенное устройство, которое вело сопряжение
-		if l.peer == c {
-			l.peer = nil
-		}
+	// Новое устройство ушло: запрос ждёт его возвращения (linkGrace), доверенным ничего не сообщаем.
+	if link != nil && h.links[link.ID] == link && link.conn == c {
+		link.conn = nil
+		link.lost = time.Now()
 	}
 	h.mu.Unlock()
-	for _, l := range cancelled {
-		h.sendToUser(l.UserID, map[string]any{"t": "link.cancelled", "link_id": l.ID}, "")
-	}
 	if changed {
 		h.notifyPresence(c.userID)
 	}
@@ -398,7 +403,7 @@ func (h *Hub) pendingLinksFor(uid int64) []*Link {
 	defer h.mu.Unlock()
 	var out []*Link
 	for _, l := range h.links {
-		if l.UserID == uid {
+		if l.UserID == uid && l.approved == nil {
 			out = append(out, l)
 		}
 	}
@@ -417,22 +422,41 @@ func (h *Hub) pendingDeviceID(id string) bool {
 	return false
 }
 
-// attachLink привязывает соединение нового устройства к запросу (проверка секрета).
-func (h *Hub) attachLink(c *Client, id, secret string) *Link {
+// attachLink привязывает соединение нового устройства к запросу (проверка секрета). Если устройство
+// переподключается, прежнее соединение возвращается для закрытия, а сообщения доверенного устройства
+// после seen-го и одобрение (если оно было без него) — для отправки. done — запрос завершён одобрением.
+func (h *Hub) attachLink(c *Client, id, secret string, seen int) (l *Link, old *Client, backlog []map[string]any, done bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	l := h.links[id]
-	if l == nil || l.conn != nil || time.Since(l.Created) > linkTTL {
-		return nil
+	l = h.links[id]
+	if l == nil || time.Since(l.Created) > linkTTL {
+		return nil, nil, nil, false
 	}
 	if subtle.ConstantTimeCompare(TokenHash(secret), l.secretHash) != 1 {
-		return nil
+		return nil, nil, nil, false
 	}
-	l.conn = c
+	old = l.conn
+	l.conn, l.lost = c, time.Time{}
 	c.mu.Lock()
 	c.link = l
 	c.mu.Unlock()
-	return l
+	for i := max(seen, 0); i < len(l.toNew); i++ {
+		backlog = append(backlog, relayToNewMsg(l, i))
+	}
+	if l.approved != nil {
+		backlog = append(backlog, l.approved)
+		delete(h.links, l.ID)
+		done = true
+	}
+	return l, old, backlog, done
+}
+
+func relayToNewMsg(l *Link, i int) map[string]any {
+	return map[string]any{"t": "link.relay", "data": l.toNew[i], "seq": i + 1}
+}
+
+func relayToTrustedMsg(l *Link, i int) map[string]any {
+	return map[string]any{"t": "link.relay", "link_id": l.ID, "data": l.toTrusted[i], "seq": i + 1}
 }
 
 // getLink возвращает запрос, если он принадлежит пользователю.
@@ -446,36 +470,115 @@ func (h *Hub) getLink(id string, uid int64) *Link {
 	return l
 }
 
-// claimPeer закрепляет за запросом доверенное устройство (первое, кто начал сопряжение).
-func (h *Hub) claimPeer(l *Link, c *Client) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if l.peer == nil {
-		l.peer = c
-	}
-	return l.peer == c
-}
+// Ошибки пересылки сопряжения.
+var (
+	errLinkPeer = errors.New("сопряжение уже ведёт другое устройство")
+	errLinkMsgs = errors.New("слишком много сообщений сопряжения")
+	errLinkDone = errors.New("запрос уже одобрен")
+	errLinkGone = errors.New("запрос не найден или истёк")
+)
 
-// linkTargets — кому пересылать сообщения нового устройства.
-func (h *Hub) linkTargets(l *Link) []*Client {
-	h.mu.Lock()
-	peer := l.peer
-	h.mu.Unlock()
-	if peer != nil {
-		return []*Client{peer}
-	}
-	return h.userClients(l.UserID)
-}
-
-// removeLink удаляет запрос; возвращает false, если его уже нет.
-func (h *Hub) removeLink(l *Link) bool {
+// relayToNew запоминает сообщение доверенного устройства новому; msg — что отправить сейчас (nil, если
+// новое устройство не на связи — получит при подключении — или это повтор того же сообщения).
+func (h *Hub) relayToNew(l *Link, fromDev, data string) (conn *Client, msg map[string]any, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.links[l.ID] != l {
-		return false
+		return nil, nil, errLinkGone
+	}
+	if l.approved != nil {
+		return nil, nil, errLinkDone
+	}
+	if l.peerDev == "" {
+		l.peerDev = fromDev
+	}
+	if l.peerDev != fromDev {
+		return nil, nil, errLinkPeer
+	}
+	if n := len(l.toNew); n > 0 && l.toNew[n-1] == data {
+		return nil, nil, nil
+	}
+	if len(l.toNew) >= maxLinkMsgs {
+		return nil, nil, errLinkMsgs
+	}
+	l.toNew = append(l.toNew, data)
+	if l.conn == nil {
+		return nil, nil, nil
+	}
+	return l.conn, relayToNewMsg(l, len(l.toNew)-1), nil
+}
+
+// relayToTrusted запоминает сообщение нового устройства; targets — кому отправить сейчас: доверенному
+// устройству, которое ведёт сопряжение (если оно на связи), а до него — всем устройствам пользователя.
+func (h *Hub) relayToTrusted(l *Link, data string) (targets []*Client, msg map[string]any, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.links[l.ID] != l {
+		return nil, nil, errLinkGone
+	}
+	if l.approved != nil {
+		return nil, nil, errLinkDone
+	}
+	if n := len(l.toTrusted); n > 0 && l.toTrusted[n-1] == data {
+		return nil, nil, nil
+	}
+	if len(l.toTrusted) >= maxLinkMsgs {
+		return nil, nil, errLinkMsgs
+	}
+	l.toTrusted = append(l.toTrusted, data)
+	msg = relayToTrustedMsg(l, len(l.toTrusted)-1)
+	if l.peerDev != "" {
+		if c := h.devices[l.peerDev]; c != nil {
+			targets = append(targets, c)
+		}
+		return targets, msg, nil
+	}
+	for _, c := range h.users[l.UserID] {
+		targets = append(targets, c)
+	}
+	return targets, msg, nil
+}
+
+// linkBacklog — сообщения нового устройства после seen-го для доверенного устройства, которое
+// ведёт сопряжение (оно переподключилось и могло их не получить).
+func (h *Hub) linkBacklog(l *Link, dev string, seen int) []map[string]any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if l.peerDev != dev {
+		return nil
+	}
+	var out []map[string]any
+	for i := max(seen, 0); i < len(l.toTrusted); i++ {
+		out = append(out, relayToTrustedMsg(l, i))
+	}
+	return out
+}
+
+// approveLink завершает запрос: conn — новое устройство, если оно на связи (иначе одобрение ждёт его
+// в запросе); ok — false, если запроса уже нет.
+func (h *Hub) approveLink(l *Link, msg map[string]any) (conn *Client, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.links[l.ID] != l || l.approved != nil {
+		return nil, false
+	}
+	if l.conn == nil {
+		l.approved = msg
+		return nil, true
 	}
 	delete(h.links, l.ID)
-	return true
+	return l.conn, true
+}
+
+// removeLink удаляет запрос; conn — новое устройство, если оно на связи; ok — false, если запроса уже нет.
+func (h *Hub) removeLink(l *Link) (conn *Client, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.links[l.ID] != l {
+		return nil, false
+	}
+	delete(h.links, l.ID)
+	return l.conn, true
 }
 
 // linkJanitor удаляет просроченные запросы.
@@ -488,19 +591,28 @@ func (h *Hub) linkJanitor(ctx context.Context) {
 			return
 		case <-t.C:
 			h.mu.Lock()
-			var expired []*Link
+			type gone struct {
+				l        *Link
+				conn     *Client
+				approved bool
+			}
+			var expired []gone
 			for id, l := range h.links {
-				if time.Since(l.Created) > linkTTL {
+				old := time.Since(l.Created) > linkTTL
+				away := l.conn == nil && !l.lost.IsZero() && time.Since(l.lost) > linkGrace
+				if old || away {
 					delete(h.links, id)
-					expired = append(expired, l)
+					expired = append(expired, gone{l, l.conn, l.approved != nil})
 				}
 			}
 			h.mu.Unlock()
-			for _, l := range expired {
-				if l.conn != nil {
-					l.conn.kick("link_expired")
+			for _, g := range expired {
+				if g.conn != nil {
+					g.conn.kick("link_expired")
 				}
-				h.sendToUser(l.UserID, map[string]any{"t": "link.cancelled", "link_id": l.ID}, "")
+				if !g.approved {
+					h.sendToUser(g.l.UserID, map[string]any{"t": "link.cancelled", "link_id": g.l.ID}, "")
+				}
 			}
 		}
 	}

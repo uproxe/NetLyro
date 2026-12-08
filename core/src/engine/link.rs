@@ -7,17 +7,24 @@
 //! Доверенное устройство: видит запрос → сканирует QR-код → показывает 2 цифры → сверяет ключи
 //! нового устройства с запросом сервера → после подтверждения пользователем отправляет пакет и,
 //! когда новое устройство его сохранило, подтверждает новый список на сервере.
+//!
+//! Обрывы связи: пока идёт привязка, пользователь переключается в другие приложения (переслать код),
+//! телефон гасит экран, пропадает сеть. Новое устройство тогда подключается к тому же запросу снова,
+//! а сервер досылает сообщения, которые оно пропустило (сообщения пронумерованы); доверенное устройство
+//! после переподключения просит досылку (`link.sync`). Сервер с версией до 1.4 запрос при обрыве
+//! отменяет — тогда, как и раньше, привязку нужно начать заново.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
 use super::net::forward_link;
-use super::{Acct, Core, tracing_log};
+use super::{Acct, Core, Input, Internal, tracing_log};
 use crate::account::{AccountKey, DeviceList, ListedDevice};
-use crate::client::{DeviceInfo, Server, Ws};
+use crate::client::{DeviceInfo, Server, Ws, backoff};
 use crate::device::DeviceIdentity;
 use crate::link::{LinkBundle, LinkInitiator, LinkMsg, LinkRecipient};
 use crate::sessions::SessionStore;
@@ -32,8 +39,20 @@ pub(crate) struct NewLink {
     login: String,
     name: String,
     link_id: String,
+    /// Секрет запроса: с ним устройство подключается к запросу снова после обрыва.
+    secret: Zeroizing<String>,
     dev: DeviceIdentity,
     ws: Ws,
+    /// Номер соединения: события прежних (оборвавшихся) соединений пропускаются.
+    generation: u64,
+    /// Соединение с сервером есть (нет — идёт переподключение).
+    online: bool,
+    /// Сколько сообщений доверенного устройства получено (сервер нумерует их с 1).
+    got: u64,
+    /// Сообщения доверенному устройству, не ушедшие из-за обрыва (уйдут после переподключения).
+    outbox: Vec<String>,
+    /// После этого времени переподключаться бессмысленно — запрос на сервере истёк.
+    deadline: Instant,
     recipient: LinkRecipient,
     /// `qr` — ждём доверенное устройство, `code` — нужен проверочный код, `confirmed` — ждём
     /// подтверждения пользователем, `approving` — пакет получен, ждём сервер.
@@ -53,26 +72,75 @@ pub(crate) struct Request {
     confirmed: Option<ListedDevice>,
     /// Пакет отправлен; новый список (list, sig) уйдёт на сервер, когда новое устройство ответит `Done`.
     approved: Option<(String, String)>,
+    /// Сколько сообщений нового устройства получено (сервер нумерует их с 1).
+    got: u64,
 }
 
 #[derive(Default)]
 pub(crate) struct LinkState {
     pub new: Option<NewLink>,
     pub requests: HashMap<String, Request>,
+    /// Счётчик соединений нового устройства.
+    generation: u64,
 }
+
+/// Запрос на сервере живёт 10 минут; переподключаться дольше незачем.
+const LINK_LIFETIME: Duration = Duration::from_secs(11 * 60);
 
 impl LinkState {
     /// Для `state`: идёт ли привязка этого устройства и на каком шаге.
     pub fn new_device_phase(&self) -> Value {
         match &self.new {
             None => Value::Null,
-            Some(n) => json!({"phase": n.phase, "link_id": n.link_id, "qr": n.qr, "code": n.code, "login": n.login}),
+            Some(n) => json!({"phase": n.phase, "link_id": n.link_id, "qr": n.qr, "code": n.code, "login": n.login,
+                               "online": n.online}),
         }
     }
 }
 
 fn relay_data(v: &Value) -> &str {
     v["data"].as_str().unwrap_or_default()
+}
+
+/// Сообщение с номером `seq` уже получено (`got`)? Иначе запоминает номер. Без номера (сервер до 1.4) —
+/// новое.
+fn seen_before(got: &mut u64, v: &Value) -> bool {
+    match v["seq"].as_u64() {
+        Some(seq) if seq <= *got => true,
+        Some(seq) => {
+            *got = seq;
+            false
+        }
+        None => false,
+    }
+}
+
+impl NewLink {
+    /// Отправить сообщение доверенному устройству; при обрыве — после переподключения.
+    async fn relay(&mut self, data: String) -> Result<()> {
+        if !self.online {
+            self.outbox.push(data);
+            return Ok(());
+        }
+        match self.ws.request("link.relay", json!({"data": &data})).await {
+            Ok(_) => Ok(()),
+            Err(Error::Net(e)) => {
+                tracing_log(&format!("привязка: сообщение не ушло ({e}) — отправлю после переподключения"));
+                self.outbox.push(data);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Закрыть соединение; `cancel` — сообщить серверу, что привязка отменена (иначе запрос ждал бы
+    /// возвращения устройства ещё несколько минут).
+    async fn close(self, cancel: bool) {
+        if cancel && self.online {
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.ws.request("link.cancel", json!({}))).await;
+        }
+        self.ws.close().await;
+    }
 }
 
 impl Core {
@@ -83,7 +151,7 @@ impl Core {
             return Err(Error::Invalid("на этом устройстве уже есть аккаунт".into()));
         }
         if let Some(n) = self.link.new.take() {
-            n.ws.close().await;
+            n.close(true).await;
         }
         let s = |k: &str| b[k].as_str().unwrap_or_default().trim().to_owned();
         let fp = Some(s("fp")).filter(|f| !f.is_empty());
@@ -96,13 +164,33 @@ impl Core {
         let name = self.device_name(b);
         let info = DeviceInfo { name: name.clone(), platform: self.cfg.platform.clone() };
         let (link_id, secret) = server.link_start(&login, &s("password"), &dev, &info).await?;
-        let (ws, _auth, events) = server.connect_link_ws(&link_id, &secret).await?;
-        forward_link(events, self.tx.clone());
+        let (ws, _auth, events) = server.connect_link_ws(&link_id, &secret, 0).await?;
+        self.link.generation += 1;
+        let generation = self.link.generation;
+        forward_link(events, self.tx.clone(), generation);
         let recipient = LinkRecipient::new(&link_id, &login);
         let (qr, code) = (recipient.qr(), recipient.manual_code());
         tracing_log(&format!("привязка к {login}: запрос {link_id}"));
-        self.link.new =
-            Some(NewLink { server, fp, login, name, link_id, dev, ws, recipient, phase: "qr", qr, code, bundle: None });
+        self.link.new = Some(NewLink {
+            server,
+            fp,
+            login,
+            name,
+            link_id,
+            secret: Zeroizing::new(secret),
+            dev,
+            ws,
+            generation,
+            online: true,
+            got: 0,
+            outbox: vec![],
+            deadline: Instant::now() + LINK_LIFETIME,
+            recipient,
+            phase: "qr",
+            qr,
+            code,
+            bundle: None,
+        });
         let v = self.link.new_device_phase();
         self.emit("link.qr", v.clone());
         Ok(v)
@@ -117,15 +205,21 @@ impl Core {
         if let Err(e) = n.recipient.confirm_code(code) {
             // Канал закрыт: перебирать коды нельзя, привязку нужно начать заново.
             if let Some(n) = self.link.new.take() {
-                n.ws.close().await;
+                n.close(true).await;
             }
             self.emit_state();
             return Err(e);
         }
         let msg = LinkMsg::Confirmed { device: n.dev.listed(), name: n.name.clone() };
         let data = n.recipient.send(&msg)?;
-        n.ws.request("link.relay", json!({"data": data})).await?;
         n.phase = "confirmed";
+        if let Err(e) = n.relay(data).await {
+            if let Some(n) = self.link.new.take() {
+                n.close(true).await;
+            }
+            self.emit_state();
+            return Err(e);
+        }
         let v = self.link.new_device_phase();
         self.emit("link.progress", v.clone());
         Ok(v)
@@ -133,13 +227,19 @@ impl Core {
 
     pub async fn link_cancel(&mut self) -> Result<Value> {
         if let Some(n) = self.link.new.take() {
-            n.ws.close().await;
+            tracing_log(&format!("привязка {}: отменена", n.link_id));
+            n.close(true).await;
         }
         Ok(self.state_json())
     }
 
     /// События сервера для нового устройства.
     pub async fn on_link_server(&mut self, v: Value) -> Result<()> {
+        // События прежнего соединения (оборвалось, вместо него уже новое) не трогают привязку.
+        let generation = v["_gen"].as_u64().unwrap_or(0);
+        if self.link.new.as_ref().is_none_or(|n| n.generation != generation) {
+            return Ok(());
+        }
         let Some(mut n) = self.link.new.take() else { return Ok(()) };
         match self.link_new_event(&mut n, &v).await {
             Ok(true) => {
@@ -147,21 +247,94 @@ impl Core {
                 Ok(())
             }
             Ok(false) => {
-                n.ws.close().await;
+                n.close(false).await;
                 self.emit_state();
                 Ok(())
             }
             Err(e) => {
-                n.ws.close().await;
+                n.close(true).await;
                 self.emit_state();
                 Err(e)
             }
         }
     }
 
+    /// Соединение нового устройства оборвалось: подключаться к тому же запросу снова, пока он жив.
+    fn link_reconnect(&self, n: &NewLink) {
+        let (server, link_id, secret) = (n.server.clone(), n.link_id.clone(), n.secret.clone());
+        let (seen, deadline, tx) = (n.got, n.deadline, self.tx.clone());
+        tokio::spawn(async move {
+            let mut attempt = 0;
+            let result = loop {
+                tokio::time::sleep(backoff(attempt).min(Duration::from_secs(10))).await;
+                match server.connect_link_ws(&link_id, &secret, seen).await {
+                    Ok((ws, _, events)) => break Ok((ws, events)),
+                    // Сервер ответил: запроса нет (истёк, отменён, сервер до 1.4 удалил его при обрыве).
+                    Err(e @ Error::Api { .. }) => break Err(e),
+                    Err(e) if Instant::now() > deadline => break Err(e),
+                    Err(e) => {
+                        tracing_log(&format!("привязка: переподключение не удалось ({e}), пробую снова"));
+                        attempt += 1;
+                    }
+                }
+            };
+            let _ = tx.send(Input::Internal(Internal::LinkWs { link_id, result: Box::new(result) }));
+        });
+    }
+
+    /// Итог переподключения нового устройства.
+    pub(crate) async fn link_reconnected(&mut self, link_id: &str, result: Result<(Ws, mpsc::Receiver<Value>)>) {
+        let current = self.link.new.as_ref().is_some_and(|n| n.link_id == link_id && !n.online);
+        match result {
+            Ok((ws, events)) if current => {
+                self.link.generation += 1;
+                let generation = self.link.generation;
+                forward_link(events, self.tx.clone(), generation);
+                let Some(n) = self.link.new.as_mut() else { return };
+                let old = std::mem::replace(&mut n.ws, ws);
+                old.close().await;
+                n.generation = generation;
+                n.online = true;
+                tracing_log(&format!("привязка {link_id}: снова на связи с сервером"));
+                let mut failed = None;
+                for data in std::mem::take(&mut n.outbox) {
+                    if let Err(e) = n.relay(data).await {
+                        failed = Some(e);
+                        break;
+                    }
+                }
+                if let Some(e) = failed {
+                    tracing_log(&format!("привязка {link_id}: {e}"));
+                    if let Some(n) = self.link.new.take() {
+                        n.close(true).await;
+                    }
+                    self.emit("link.error", json!({"message": e.to_string()}));
+                    self.emit_state();
+                    return;
+                }
+                self.emit("link.net", json!({"online": true}));
+            }
+            Ok((ws, _)) => ws.close().await,
+            Err(e) if current => {
+                tracing_log(&format!("привязка {link_id}: переподключиться не удалось: {e}"));
+                if let Some(n) = self.link.new.take() {
+                    n.close(false).await;
+                }
+                let message = match e {
+                    Error::Api { .. } => "запрос на привязку истёк или отменён — начните заново",
+                    _ => "нет связи с сервером — начните заново",
+                };
+                self.emit("link.error", json!({"message": message}));
+                self.emit_state();
+            }
+            Err(_) => {}
+        }
+    }
+
     /// `Ok(false)` — привязка закончилась.
     async fn link_new_event(&mut self, n: &mut NewLink, v: &Value) -> Result<bool> {
         match v["t"].as_str().unwrap_or_default() {
+            "link.relay" if seen_before(&mut n.got, v) => {}
             "link.relay" => match n.phase {
                 "qr" => {
                     n.recipient.receive_initial(relay_data(v))?;
@@ -174,7 +347,7 @@ impl Core {
                         n.bundle = Some((key, *bundle));
                         n.phase = "approving";
                         let done = n.recipient.send(&LinkMsg::Done)?;
-                        n.ws.request("link.relay", json!({"data": done})).await?;
+                        n.relay(done).await?;
                         self.emit("link.progress", json!({"phase": "approving", "link_id": n.link_id}));
                     }
                     LinkMsg::Abort { reason } => {
@@ -193,20 +366,28 @@ impl Core {
                 self.emit("link.rejected", json!({"message": "запрос отклонён на доверенном устройстве"}));
                 return Ok(false);
             }
-            "closed" => {
-                let reason = v["reason"].as_str().unwrap_or_default();
-                match reason {
-                    "link_expired" => {
-                        self.emit("link.error", json!({"message": "время ожидания истекло — начните заново"}))
-                    }
-                    "link_rejected" => self.emit("link.rejected", json!({"message": "запрос отклонён"})),
-                    _ => {}
+            "closed" => match v["reason"].as_str().unwrap_or_default() {
+                "link_expired" => {
+                    self.emit("link.error", json!({"message": "время ожидания истекло — начните заново"}));
+                    return Ok(false);
                 }
-                return Ok(reason == "link_done" && n.phase == "approving");
-            }
+                "link_rejected" => {
+                    self.emit("link.rejected", json!({"message": "запрос отклонён"}));
+                    return Ok(false);
+                }
+                "link_done" if n.phase != "approving" => return Ok(false),
+                // Остальное (перезапуск сервера и т. п.) — ждём обрыва и переподключаемся.
+                _ => {}
+            },
             "disconnected" => {
-                self.emit("link.error", json!({"message": "связь с сервером прервана — начните заново"}));
-                return Ok(false);
+                if Instant::now() > n.deadline {
+                    self.emit("link.error", json!({"message": "время ожидания истекло — начните заново"}));
+                    return Ok(false);
+                }
+                tracing_log(&format!("привязка {}: связь с сервером прервалась — переподключаюсь", n.link_id));
+                n.online = false;
+                self.emit("link.net", json!({"online": false}));
+                self.link_reconnect(n);
             }
             _ => {}
         }
@@ -267,26 +448,34 @@ impl Core {
                 let s = |k: &str| d[k].as_str().unwrap_or_default().to_owned();
                 let device = ListedDevice { id: s("id"), curve: s("curve"), ed: s("ed") };
                 let (name, platform) = (s("name"), s("platform"));
+                // Сервер присылает действующие запросы при каждом подключении: известный — не новость
+                // для пользователя, но если сопряжение уже идёт, просим дослать пропущенное.
+                if let Some(req) = self.link.requests.get(link_id) {
+                    let resume = req.initiator.is_some().then_some(req.got);
+                    if let Some(seen) = resume
+                        && let Err(e) = self.ws()?.request("link.sync", json!({"link_id": link_id, "seen": seen})).await
+                    {
+                        tracing_log(&format!("привязка {link_id}: досылка не запрошена: {e}"));
+                    }
+                    return Ok(());
+                }
                 self.emit(
                     "link.request",
                     json!({"link_id": link_id, "name": name, "platform": platform, "device_id": device.id,
                            "expires_in": v["expires_in"]}),
                 );
-                self.link.requests.entry(link_id.to_owned()).or_insert(Request {
-                    device,
-                    name,
-                    platform,
-                    initiator: None,
-                    confirmed: None,
-                    approved: None,
-                });
+                self.link.requests.insert(
+                    link_id.to_owned(),
+                    Request { device, name, platform, initiator: None, confirmed: None, approved: None, got: 0 },
+                );
             }
             "link.relay" => {
                 let Some(mut req) = self.link.requests.remove(link_id) else { return Ok(()) };
-                let Some(init) = req.initiator.as_mut() else {
+                if req.initiator.is_none() || seen_before(&mut req.got, v) {
                     self.link.requests.insert(link_id.to_owned(), req);
                     return Ok(());
-                };
+                }
+                let Some(init) = req.initiator.as_mut() else { return Ok(()) };
                 match init.receive(relay_data(v))? {
                     LinkMsg::Confirmed { device, name } => {
                         LinkInitiator::check_device(&device, &req.device)?;

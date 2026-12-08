@@ -18,9 +18,11 @@
 #   3. оба за симметричным NAT: файл 1 ГБ через TURN, получатель аварийно завершается посередине
 #      (kill -9) и после перезапуска продолжает с места обрыва;
 #   4. симметричный NAT, у получателя на 12 секунд пропадает сеть посередине файла 300 МБ;
-#   5. второе устройство alice: привязка по QR-коду и проверочному коду, контакты из состояния
+#   5. второе устройство alice: привязка по QR-коду и проверочному коду (дважды посреди неё у обоих
+#      устройств рвётся связь с сервером — как при свёрнутом приложении), контакты из состояния
 #      аккаунта, история переписки и Избранное (заметки, правка, сохранённое из переписки) от первого
-#      устройства напрямую, затем переписка с двух устройств;
+#      устройства напрямую, затем переписка с двух устройств; файл в Избранное, когда второе устройство
+#      уже на связи, — оно скачивает его само;
 #   6. звонки: звонит на обоих устройствах alice, отвечает одно, второе перестаёт звонить; звук в обе
 #      стороны; через TURN за симметричным NAT; у одного из собеседников на 5 секунд пропадает сеть
 #      посреди разговора — звонок продолжается; отказ.
@@ -241,35 +243,68 @@ scenario_direct() {
   [[ -n "$p" && "$p" != *relay* ]] || fail "ожидалось прямое соединение без TURN, получено $p"
 }
 
+# Обрыв связи посреди привязки: дождаться кода (файл from), разорвать все соединения с сервером в
+# пространстве pubA (там оба устройства alice) и только потом передать код дальше (в файл to).
+drop_then_pass() {
+  local from=$1 to=$2 i left
+  for i in $(seq 1 900); do [ -s "$from" ] && break; sleep 0.2; done
+  [ -s "$from" ] || return 0
+  ip netns exec pubA ss -K dst 11.0.0.1 dport = :8443 >/dev/null 2>&1 || true
+  left=$( (ip netns exec pubA ss -tnH state established dst 11.0.0.1 dport = :8443 2>/dev/null || true) | wc -l)
+  if [ "$left" -gt 0 ]; then
+    echo "::warning::ss -K не разорвал соединения (ядро без INET_DIAG_DESTROY?) — обрыв при привязке не проверен"
+  else
+    echo "соединения с сервером в pubA разорваны"
+  fi
+  sleep 5
+  mv "$from" "$to"
+}
+
 scenario_devices() {
-  log "Сценарий 5: второе устройство alice — привязка, контакты, история и Избранное от своего устройства, переписка с двух устройств"
+  log "Сценарий 5: второе устройство alice — привязка, контакты, история, Избранное (заметки и файл) и аватарка от своего устройства, переписка с двух устройств"
   local q=$NL/link.qr c=$NL/link.code stop=$NL/link.stop
-  rm -f "$q" "$c" "$stop"
+  rm -f "$q" "$c" "$stop" "$q.src" "$c.src"
+  # Файл для Избранного (3 МБ) и «аватарка» (для ядра достаточно заголовка JPEG).
+  head -c 3145728 /dev/urandom > "$NL/saved.bin"
+  { printf '\xff\xd8\xff\xe0'; head -c 20000 /dev/urandom; } > "$NL/avatar.jpg"
   # Первое устройство подтверждает новое и остаётся в сети, пока новое не получит историю.
-  # Перед этим оно пишет три заметки в Избранное (первую правит) и сохраняет туда одно сообщение переписки.
-  run_peer pubA alice bob "$RESULTS/5-alice-approve.json" --approve-qr "$q" --approve-code "$c" --stop-file "$stop" \
-    --notes 3 & local a=$!
+  # Перед этим оно пишет три заметки в Избранное (первую правит), сохраняет туда одно сообщение переписки,
+  # кладёт файл и ставит аватарку.
+  run_peer pubA alice bob "$RESULTS/5-alice-approve.json" --approve-qr "$q" --approve-code "$c.src" --stop-file "$stop" \
+    --notes 3 --saved-file "$NL/saved.bin" --avatar "$NL/avatar.jpg" & local a=$!
   ip netns exec pubA "$PEER" link --server 11.0.0.1:8443 --fp "$FP" --data "$NL/u/alice2" --login alice \
-    --password "$PASS" --name alice2 --qr-file "$q" --code-file "$c" --peer bob --expect-history 21 --expect-notes 4 --timeout 300 \
+    --password "$PASS" --name alice2 --qr-file "$q.src" --code-file "$c" --peer bob --expect-history 21 --expect-notes 4 --expect-saved-files 1 --expect-own-avatar --timeout 300 \
     --report "$RESULTS/5-alice2-link.json" >"$RESULTS/5-alice2-link.json.out" 2>"$RESULTS/5-alice2-link.json.log" & local n=$!
+  { drop_then_pass "$q.src" "$q"; drop_then_pass "$c.src" "$c"; } & local drops=$!
   if ! wait $n; then
     touch "$stop"; wait $a || true
     show alice "$RESULTS/5-alice-approve.json"; show alice2 "$RESULTS/5-alice2-link.json"
     fail "привязка устройства или синхронизация истории не прошла"
   fi
+  wait $drops || true
   touch "$stop"
   wait $a || { show alice "$RESULTS/5-alice-approve.json"; fail "первое устройство не завершило подтверждение"; }
-  python3 - "$RESULTS/5-alice2-link.json" <<'PY'
-import json, sys
+  python3 - "$RESULTS/5-alice2-link.json" "$RESULTS/5-alice-approve.json" "$NL/saved.bin" <<'PY'
+import hashlib, json, sys
 r = json.load(open(sys.argv[1]))
+first = json.load(open(sys.argv[2]))
 assert r["linked"] and r["contacts_synced"] and r["history"] >= 21, r
 assert r["notes"] >= 4 and r["notes_edited"], r
+# Файл Избранного скачан со своего устройства и расшифровывается в исходный.
+sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+assert r["saved_files"] >= 1 and r["saved_export"], r
+assert sha(r["saved_export"]) == sha(sys.argv[3]), "файл Избранного не совпал с исходным"
+# Своя аватарка — та же, что поставлена на первом устройстве.
+assert first["avatar"] and r["own_avatar"] == first["avatar"], (first.get("avatar"), r.get("own_avatar"))
+print("Избранное: файл 3 МБ скачан со своего устройства и совпал с исходным; аватарка пришла журналом")
+print(f"привязка пережила обрывы связи с сервером: переподключений нового устройства {r['link_reconnects']}")
 print(f"привязка за {r['link_seconds']:.1f} с, контакты получены, история: {r['history']} сообщений за {r['history_seconds']:.1f} с")
 PY
   # Переписка: bob пишет обоим устройствам alice, alice2 отвечает, первое устройство видит ответ синхронизацией.
   local s2=$NL/phase5.stop
   rm -f "$s2"
-  run_peer pubB bob alice "$RESULTS/5-bob.json" --send-messages 5 --tag B5 --expect-messages 3 --expect-tag A3 --stop-file "$s2" & local b=$!
+  run_peer pubB bob alice "$RESULTS/5-bob.json" --send-messages 5 --tag B5 --expect-messages 3 --expect-tag A3 --stop-file "$s2" \
+    --expect-peer-avatar & local b=$!
   run_peer pubA alice2 bob "$RESULTS/5-alice2.json" --send-messages 3 --tag A3 --expect-messages 5 --expect-tag B5 --stop-file "$s2" & local n2=$!
   run_peer pubA alice bob "$RESULTS/5-alice.json" --expect-messages 5 --expect-tag B5 --expect-own 3 --own-tag A3 & local a2=$!
   if ! wait $a2; then
@@ -279,7 +314,36 @@ PY
   fi
   touch "$s2"
   wait_pair $b $n2 bob "$RESULTS/5-bob.json" alice2 "$RESULTS/5-alice2.json"
+  python3 - "$RESULTS/5-bob.json" "$RESULTS/5-alice-approve.json" <<'PY'
+import json, sys
+b, a = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+assert b["peer_avatar"] and b["peer_avatar"] == a["avatar"], (b.get("peer_avatar"), a.get("avatar"))
+print("аватарка alice дошла до bob напрямую, без сервера")
+PY
   echo "переписка с двух устройств: bob → оба устройства alice, alice2 → bob, alice видит ответ alice2"
+
+  # Избранное, как им пользуются каждый день: оба устройства уже на связи, alice кладёт файл — alice2
+  # скачивает его сам (автоскачивание включено по умолчанию).
+  head -c 2097152 /dev/urandom > "$NL/saved2.bin"
+  local s3=$NL/phase5c.stop
+  rm -f "$s3"
+  run_peer pubA alice bob "$RESULTS/5c-alice.json" --saved-file "$NL/saved2.bin" --saved-delay 8 --stop-file "$s3" & local a3=$!
+  run_peer pubA alice2 bob "$RESULTS/5c-alice2.json" --expect-saved-files 2 & local n3=$!
+  if ! wait $n3; then
+    touch "$s3"; wait $a3 || true
+    show alice "$RESULTS/5c-alice.json"; show alice2 "$RESULTS/5c-alice2.json"
+    fail "второе устройство не скачало файл Избранного, положенный при нём"
+  fi
+  touch "$s3"
+  wait $a3 || { show alice "$RESULTS/5c-alice.json"; fail "первое устройство не завершило отдачу файла Избранного"; }
+  python3 - "$RESULTS/5c-alice2.json" "$NL/saved2.bin" <<'PY'
+import hashlib, json, sys
+r = json.load(open(sys.argv[1]))
+sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+assert r["saved_files"] >= 2 and r["saved_export"], r
+assert sha(r["saved_export"]) == sha(sys.argv[2]), "файл Избранного не совпал с исходным"
+print(f"Избранное при обоих устройствах в сети: файл 2 МБ скачан сам, через {r['saved_seconds']:.1f} с от запуска")
+PY
 }
 
 scenario_cone() {

@@ -143,6 +143,7 @@ impl Core {
             "key_changed": c.trust.pending_key.is_some(),
             "devices": c.trust.devices.len(),
             "online": online,
+            "avatar": self.avatar_id(&c.trust.login),
         })
     }
 
@@ -205,6 +206,7 @@ impl Core {
         let Some(c) = self.contacts.remove(login) else { return Ok(json!({})) };
         self.by_user.remove(&c.user_id);
         self.db().contact_delete(login)?;
+        self.avatar_forget(login);
         for d in &c.trust.devices {
             self.forget_device(&d.id).await;
         }
@@ -313,6 +315,10 @@ impl Core {
             self.emit("presence", json!({"login": login, "online": !devs.is_empty()}));
         } else if user == self.acct()?.user_id {
             self.emit("devices", json!({}));
+            // Своё устройство пришло или ушло — «скачается, когда … будет в сети» в Избранном.
+            for d in devs.iter().chain(was.iter()) {
+                self.saved_touch(d);
+            }
         }
         Ok(())
     }
