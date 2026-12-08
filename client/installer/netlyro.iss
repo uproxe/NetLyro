@@ -46,5 +46,10 @@ Source: "{#Src}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs create
 Name: "{autoprograms}\NetLyro"; Filename: "{app}\netlyro.exe"
 Name: "{autodesktop}\NetLyro"; Filename: "{app}\netlyro.exe"; Tasks: desktopicon
 
+; «Запускать вместе с Windows» включается в настройках NetLyro (значение в HKCU\…\Run); при удалении
+; программы оно убирается.
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "NetLyro"; Flags: dontcreatekey uninsdeletevalue
+
 [Run]
 Filename: "{app}\netlyro.exe"; Description: "{cm:LaunchProgram,NetLyro}"; Flags: nowait postinstall skipifsilent

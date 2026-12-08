@@ -127,7 +127,7 @@ jobs:
           (
             for _ in $(seq 1 600); do [ -f $NL/bob.ready ] && break; sleep 0.5; done
             exec $NL/netlyro-peer run --server $IP:8443 --fp "$FP" --data $NL/alice --password 'пароль-испытания' \
-              --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --send-file $NL/file.bin \
+              --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --expect-files-in 1 --send-file $NL/file.bin \
               --answer-calls --expect-calls 1 --expect-call-result answered \
               --download $NL/alice-dl --timeout 300 --report $NL/alice.json > $NL/alice.out 2> $NL/alice.log
           ) &
@@ -265,7 +265,7 @@ jobs:
           (
             for _ in $(seq 1 1200); do [ -f "$NL/bob.ready" ] && break; sleep 0.5; done
             exec "$NL/netlyro-peer" run --server $IP:8443 --fp "$FP" --data "$NL/alice" --password 'пароль-испытания' \
-              --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --send-file "$NL/file.bin" \
+              --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --expect-files-in 1 --send-file "$NL/file.bin" \
               --download "$NL/alice-dl" --timeout 400 --report "$NL/alice.json" > "$NL/alice.out" 2> "$NL/alice.log"
           ) &
           PEER=$!
@@ -525,7 +525,7 @@ jobs:
           (
             for _ in $(seq 1 1800); do grep -q 'NETLYRO-STEP связь есть, bob готов' $NL/flutter.log && break; sleep 1; done
             exec $NL/netlyro-peer run --server $IP:8443 --fp "$FP" --data $NL/alice --password 'пароль-испытания' \
-              --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --send-file $NL/file.bin \
+              --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --expect-files-in 1 --send-file $NL/file.bin \
               --download $NL/alice-dl --timeout 600 --report $NL/alice.json > $NL/alice.out 2> $NL/alice.log
           ) &
           PEER=$!

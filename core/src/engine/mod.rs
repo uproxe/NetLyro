@@ -619,6 +619,11 @@ impl Core {
             "files.export" => self.saved_export(&s("id"), &s("purpose")),
             "storage.info" => self.storage_info(),
             "log.get" => Ok(log_json()),
+            // Запись приложения (например, обход ошибки libwebrtc) — в тот же журнал.
+            "log.add" => {
+                tracing_log(&format!("приложение: {}", s("s").chars().take(500).collect::<String>()));
+                Ok(json!({}))
+            }
             "storage.clear" => self.storage_clear(b["unique"].as_bool().unwrap_or(false)).await,
             "devices.list" => self.devices_list().await,
             "devices.revoke" => self.device_revoke(&s("id")).await,

@@ -12,6 +12,7 @@ import 'core/avatars.dart';
 import 'core/background.dart';
 import 'core/bridge.dart';
 import 'core/calls.dart';
+import 'core/desktop.dart';
 import 'core/desktop_entry.dart';
 import 'core/platform.dart';
 import 'core/rtc.dart';
@@ -81,11 +82,14 @@ class _StartGateState extends State<StartGate> {
       setState(() => phase = _Phase.loading);
       await initWebRtc(data); // настройки звука — до первого соединения
       await Background.load(data);
+      await Desktop.load(data); // Windows: значок в трее, уведомления
       unawaited(ensureLinuxDesktopEntry());
       Engine.I.rtc ??= RtcHost(Engine.I);
       if (Platform.isAndroid) {
         await _start({'type': 'provided', 'value': await androidDbKey()});
       } else if (File('$data${Platform.pathSeparator}db.key').existsSync()) {
+        // Запущен свёрнутым в трей (автозапуск), а нужен пароль базы — показать окно.
+        unawaited(Desktop.show());
         setState(() {
           createPass = false;
           phase = _Phase.passphrase;

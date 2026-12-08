@@ -18,8 +18,11 @@ class _Channel {
   _Channel(this.dc);
   final RTCDataChannel dc;
   bool open = false;
+  bool closed = false;
   final List<Completer<void>> waiters = [];
   Future<void> chain = Future.value();
+  // Отметить открытым (с событием движку) — см. _openChannel.
+  void Function() markOpen = () {};
 }
 
 class _Pc {
@@ -195,10 +198,12 @@ class RtcHost implements RtcCommands {
       _event('open', conn, {'label': label});
     }
 
+    ch.markOpen = opened;
     dc.onDataChannelState = (s) {
       if (s == RTCDataChannelState.RTCDataChannelOpen) {
         opened();
       } else if (s == RTCDataChannelState.RTCDataChannelClosed) {
+        ch.closed = true;
         if (_pcs[conn]?.channels[label] == ch) _pcs[conn]?.channels.remove(label);
         for (final w in ch.waiters) {
           if (!w.isCompleted) w.completeError(StateError('канал $label закрыт'));
@@ -294,7 +299,24 @@ class RtcHost implements RtcCommands {
     }
     final w = Completer<void>();
     ch.waiters.add(w);
-    await w.future.timeout(const Duration(seconds: 20));
+    try {
+      await w.future.timeout(const Duration(seconds: 1));
+    } on TimeoutException {
+      // Соединение уже есть (канал msg открыт) — libwebrtc открывает новый канал сразу, ещё внутри
+      // createDataChannel, раньше, чем flutter_webrtc подписывается на его события: «открыт» теряется, и канал
+      // навсегда числится «подключается» (так не уходил ни один файл с телефона или компьютера, если соединение
+      // уже было). Тогда считаем канал открытым; что собеседник его видит, движок узнаёт по file.ready.
+      final msg = p.channels['msg'];
+      if (!ch.closed && msg != null && msg.open && msg != ch) {
+        ch.waiters.remove(w);
+        trace?.call('rtc канал $label: событие «открыт» не пришло, соединение есть — считаю открытым');
+        e.req('log.add', {'s': 'канал $label: libwebrtc не сообщил об открытии — соединение есть, считаю открытым'})
+            .catchError((_) => null);
+        ch.markOpen();
+        return;
+      }
+      await w.future.timeout(const Duration(seconds: 19));
+    }
   }
 
   /// Куски файла — строго по порядку и с ожиданием, пока буфер канала не освободится.

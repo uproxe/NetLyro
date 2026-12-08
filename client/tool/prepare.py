@@ -121,8 +121,36 @@ def linux():
 
 
 def windows():
-    patch(ROOT / "windows" / "runner" / "main.cpp", [('L"netlyro"', f'L"{NAME}"')])
-    patch(ROOT / "windows" / "runner" / "Runner.rc", [
+    runner = ROOT / "windows" / "runner"
+    # Значок в трее, «крестик — свернуть в трей», уведомления, одна копия программы (platform/windows).
+    shutil.copy(PLAT / "windows" / "netlyro_desktop.h", runner / "netlyro_desktop.h")
+    patch(runner / "main.cpp", [
+        ('L"netlyro"', f'L"{NAME}"'),
+        ('#include "flutter_window.h"', '#include "flutter_window.h"\n#include "netlyro_desktop.h"'),
+        # NetLyro уже запущен (например, свёрнут в трей) — показать его окно и выйти. В код C++ вставляется
+        # только ASCII: компилятор читает файлы без BOM в кодировке системы.
+        ("  // Attach to console when present",
+         "  if (netlyro_desktop::AnotherInstance()) {\n    return EXIT_SUCCESS;\n  }\n\n"
+         "  // Attach to console when present"),
+    ])
+    window = runner / "flutter_window.cpp"
+    if window.read_text(encoding="utf-8").count("this->Show();") != 1:
+        sys.exit(f"{window}: ожидался один вызов this->Show() — шаблон Flutter изменился")
+    patch(window, [
+        ('#include "flutter/generated_plugin_registrant.h"',
+         '#include "flutter/generated_plugin_registrant.h"\n#include "netlyro_desktop.h"'),
+        ("RegisterPlugins(flutter_controller_->engine());",
+         "RegisterPlugins(flutter_controller_->engine());\n"
+         "  netlyro_desktop::Attach(GetHandle(), flutter_controller_->engine()->messenger());"),
+        # Автозапуск вместе с Windows — сразу в трей, без окна.
+        ("this->Show();", "if (!netlyro_desktop::StartHidden()) {\n      this->Show();\n    }"),
+        # Крестик, значок в трее, просьба второй копии — раньше Flutter.
+        ("  // Give Flutter, including plugins, an opportunity to handle window messages.",
+         "  if (auto handled = netlyro_desktop::Handle(hwnd, message, wparam, lparam)) {\n"
+         "    return *handled;\n  }\n\n"
+         "  // Give Flutter, including plugins, an opportunity to handle window messages."),
+    ])
+    patch(runner / "Runner.rc", [
         ('VALUE "FileDescription", "netlyro"', f'VALUE "FileDescription", "{NAME}"'),
         ('VALUE "ProductName", "netlyro"', f'VALUE "ProductName", "{NAME}"'),
     ])

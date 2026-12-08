@@ -9,7 +9,7 @@
 //! netlyro-peer register --server HOST:PORT [--fp ОТПЕЧАТОК] --data КАТАЛОГ --login ЛОГИН --password ПАРОЛЬ [--name ИМЯ]
 //! netlyro-peer run --server HOST:PORT --data КАТАЛОГ --password ПАРОЛЬ --peer ЛОГИН [--download КАТАЛОГ]
 //!     [--send-messages N [--tag МЕТКА]] [--expect-messages N [--expect-tag МЕТКА]]
-//!     [--expect-own N --own-tag МЕТКА] [--send-file ПУТЬ] [--expect-file] [--notes N]
+//!     [--expect-own N --own-tag МЕТКА] [--send-file ПУТЬ] [--expect-file] [--expect-files-in N] [--notes N]
 //!     [--saved-file ПУТЬ [--saved-delay СЕКУНДЫ]] [--expect-saved-files N] [--avatar ФАЙЛ] [--expect-peer-avatar]
 //!     [--approve-qr ФАЙЛ --approve-code ФАЙЛ] [--stop-file ФАЙЛ]
 //!     [--call СЕКУНДЫ] [--answer-calls | --decline-calls] [--expect-calls N [--expect-call-result ИТОГ]]
@@ -141,6 +141,7 @@ async fn real_main() -> Result<i32, String> {
                 own_tag: a.get("own-tag").unwrap_or_default().to_owned(),
                 send_file: a.path("send-file"),
                 expect_file: a.get("expect-file").is_some(),
+                expect_files_in: a.num("expect-files-in", 0)? as u32,
                 notes: a.num("notes", 0)? as u32,
                 saved_file: a.path("saved-file"),
                 saved_delay: Duration::from_secs(a.num("saved-delay", 0)?),

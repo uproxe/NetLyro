@@ -43,6 +43,8 @@ pub struct Report {
     pub saved_files: u32,
     pub saved_export: String,
     pub saved_seconds: f64,
+    /// Входящих файлов принято и проверено (`--expect-files-in`).
+    pub files_in: u32,
     pub calls: Vec<CallReport>,
     pub seconds: f64,
 }
@@ -89,6 +91,9 @@ pub struct Opts {
     pub own_tag: String,
     pub send_file: Option<PathBuf>,
     pub expect_file: bool,
+    /// Принимать все входящие файлы и дождаться стольких проверенных (собеседник шлёт сам, например
+    /// приложение в сквозной проверке).
+    pub expect_files_in: u32,
     /// Записать столько заметок в «Избранное» (первую — изменить) и сохранить туда одно сообщение переписки.
     pub notes: u32,
     /// Положить этот файл в «Избранное» (через столько секунд после запуска — когда свои устройства уже
@@ -349,6 +354,7 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
     let mut done_at: Option<Instant> = None;
     let mut last_check = Instant::now() - Duration::from_secs(1);
     let mut export_asked = false;
+    let mut accepted: std::collections::HashSet<String> = std::collections::HashSet::new();
     loop {
         if Instant::now() > deadline {
             return Err("тайм-аут".into());
@@ -441,6 +447,31 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
             msgs.iter().filter(|m| m["outgoing"] == true && tagged(m, &o.own_tag)).count() as u32
         };
 
+        // Все входящие файлы (их шлёт собеседник сам): принять и дождаться проверки.
+        if o.expect_files_in > 0 {
+            let incoming = msgs.iter().filter(|m| m["kind"] == "file" && m["outgoing"] == false);
+            let mut done = 0;
+            for m in incoming {
+                let f = &m["file"];
+                let id = f["id"].as_str().unwrap_or_default().to_owned();
+                match f["state"].as_str().unwrap_or_default() {
+                    "offered" if accepted.insert(id.clone()) => {
+                        log(format!("принимаю входящий файл {} ({} байт)", f["name"], f["size"]));
+                        c.req("files.accept", json!({"id": id})).await?;
+                    }
+                    "done" => done += 1,
+                    s @ ("failed" | "cancelled") => {
+                        return Err(format!("входящий файл {}: {s} {}", f["name"], f["error"]));
+                    }
+                    _ => {}
+                }
+            }
+            if done > rep.files_in {
+                log(format!("входящих файлов принято и проверено: {done}"));
+            }
+            rep.files_in = done;
+        }
+
         // Файлы: входящий — принять; отчёт — по последнему нужному.
         let mut file_ok = true;
         let want_out = o.send_file.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -531,6 +562,7 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
                 >= o.expect_calls;
         let finished = calls_ok
             && saved_ok
+            && rep.files_in >= o.expect_files_in
             && (!o.expect_peer_avatar || !rep.peer_avatar.is_empty())
             && rep.messages_delivered >= o.send_messages
             && rep.messages_received >= o.expect_messages
