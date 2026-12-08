@@ -146,6 +146,22 @@ fn журнал_по_водяным_знакам() {
 }
 
 #[test]
+fn аватарка_в_журнале_остаётся_последняя() {
+    // Новая аватарка убирает прежние события «av», но не саму себя — даже если её время меньше текущего
+    // (запись в базу заняла время): иначе аватарка не дойдёт до своих устройств.
+    let s = store();
+    let db = Db(&s);
+    db.journal_add(&ev("a", 1, "av", "avatar")).unwrap();
+    db.journal_add(&ev("b", 1, "av", "avatar")).unwrap();
+    db.journal_add(&ev("a", 2, "m", "m2")).unwrap();
+    db.journal_add(&ev("a", 3, "av", "avatar")).unwrap();
+    assert_eq!(db.journal_prune_kind_except("av", "a", 3).unwrap(), 2);
+    let all: Vec<(String, i64)> =
+        db.journal_after(&HashMap::new(), 100).unwrap().into_iter().map(|e| (e.source, e.seq)).collect();
+    assert_eq!(all, vec![("a".to_owned(), 2), ("a".to_owned(), 3)]);
+}
+
+#[test]
 fn очередь_доставки() {
     let s = store();
     let db = Db(&s);

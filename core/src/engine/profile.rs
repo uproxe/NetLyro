@@ -80,7 +80,10 @@ impl Core {
         self.avatar_put(ME, &data, at)?;
         // Свои устройства — журналом (прежние такие события больше не нужны).
         self.journal_sync("av", "avatar", json!({"data": b64(&data), "at": at}))?;
-        self.db().journal_prune_kind("av", now_ms() - 1)?;
+        // Только что записанное событие остаётся. (Раньше здесь была отсечка по времени «сейчас − 1 мс»: если
+        // запись в базу шла дольше, новое событие удалялось тоже, и аватарка не доходила до своих устройств.)
+        let source = self.acct()?.dev.id.clone();
+        self.db().journal_prune_kind_except("av", &source, self.sync.my_seq)?;
         self.avatar_announce().await?;
         let login = self.acct()?.login.clone();
         self.emit("avatar", json!({"login": login, "id": avatar_hash(&data)}));

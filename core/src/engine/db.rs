@@ -347,6 +347,14 @@ impl Db<'_> {
         Ok(self.c().execute("DELETE FROM journal WHERE kind = ?1 AND at < ?2", params![kind, before])?)
     }
 
+    /// Убрать события этого вида, кроме одного (`source`, `seq`) — только что записанного.
+    pub fn journal_prune_kind_except(&self, kind: &str, source: &str, seq: i64) -> Result<usize> {
+        Ok(self.c().execute(
+            "DELETE FROM journal WHERE kind = ?1 AND NOT (source = ?2 AND seq = ?3)",
+            params![kind, source, seq],
+        )?)
+    }
+
     /// Удаления старше срока хранения отметок «удалено» (90 дней) больше не нужны.
     pub fn journal_prune(&self, before: i64) -> Result<usize> {
         Ok(self.c().execute("DELETE FROM journal WHERE kind = 'del' AND at < ?1", [before])?)
