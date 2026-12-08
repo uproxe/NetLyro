@@ -79,13 +79,34 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 |---|---|---|
 | Windows 10/11, Windows Server 2016+ | `NetLyro-…-windows-x64-setup.exe` | запустить; ставится для текущего пользователя без прав администратора. Без установки — `…-windows-x64.zip`: распаковать, запустить `netlyro.exe` |
 | Debian 13+, Ubuntu 24.04+ | `netlyro_…_amd64.deb` | `sudo apt install ./netlyro_…_amd64.deb` — ярлык появится в меню |
-| другой Linux x86-64, Steam Deck (SteamOS) | `NetLyro-…-linux-x64.tar.gz` | распаковать, например в `~/Applications`, запустить `NetLyro/netlyro`. При первом запуске NetLyro сам добавит ярлык в меню и значок для панели задач ([подробнее](#linux-без-пакета-и-steam-deck)) |
+| любой Linux x86-64 с Flatpak, Steam Deck (SteamOS) | `NetLyro-…-linux-x64.flatpak` | `flatpak install --user NetLyro-…-linux-x64.flatpak` или открыть файл в «Центре приложений» (Discover, GNOME Software) — ярлык появится в меню ([подробнее](#flatpak)) |
+| другой Linux x86-64 без установки | `NetLyro-…-linux-x64.tar.gz` | распаковать, например в `~/Applications`, запустить `NetLyro/netlyro`. При первом запуске NetLyro сам добавит ярлык в меню и значок для панели задач ([подробнее](#linux-без-пакета-и-steam-deck)) |
 | macOS (Apple Silicon и Intel) | `NetLyro-…-macos.dmg` | открыть, перетащить NetLyro в «Программы» |
 | Android 8.0+ | `NetLyro-…-android-arm64-v8a.apk` (большинство телефонов) | открыть файл на телефоне, разрешить установку из этого источника |
 | iPhone и iPad, iOS 15+ | `NetLyro-…-ios.ipa` | через компьютер и свой Apple ID — [ниже](#iphone-и-ipad) |
 
 Переписка и ключи хранятся отдельно от программы — удаление или обновление программы их не трогает (кроме
 Android, где удаление приложения удаляет и его данные).
+
+### Flatpak
+
+Flatpak — та же программа, что в архиве tar.gz, в песочнице со средой GNOME с Flathub (при первой установке она
+скачается сама, около 300 МБ; если Flathub ещё не подключён — `flatpak remote-add --user --if-not-exists flathub
+https://dl.flathub.org/repo/flathub.flatpakrepo`). Обновление — так же: поставить файл новой версии поверх.
+Значок в трее, уведомления, звук и связка ключей (GNOME Keyring, KWallet) работают из песочницы; принятые файлы —
+в «Загрузках», файлы для отправки выбираются в окне системы.
+
+Данные Flatpak хранит отдельно (`~/.var/app/io.github.uproxe.netlyro`), поэтому NetLyro из Flatpak — это **новое
+устройство**: при первом запуске выберите «Добавить это устройство» и подтвердите на уже доверенном
+(«Устройства» → «Добавить устройство»), история придёт со своих устройств. Удаление — `flatpak uninstall io.github.uproxe.netlyro`.
+
+### Значок в трее на Linux
+
+Значок в трее (крестик сворачивает NetLyro, а не закрывает) работает в KDE (и на Steam Deck в режиме рабочего
+стола), XFCE, Cinnamon, MATE и в GNOME с расширением «AppIndicator and KStatusNotifierItem Support» (в Ubuntu оно
+включено сразу). Нужна библиотека `libayatana-appindicator3` — пакет .deb ставит её сам, в Flatpak она внутри,
+для архива tar.gz — `sudo apt install libayatana-appindicator3-1` (или `libappindicator-gtk3` в Arch). Без области
+значков или без библиотеки крестик закрывает NetLyro, как раньше.
 
 ### Linux без пакета и Steam Deck
 
@@ -95,7 +116,8 @@ Android, где удаление приложения удаляет и его �
 перезапустите NetLyro. Перенесли папку с программой — ярлык обновится при следующем запуске. Убрать ярлык —
 удалить этот файл.
 
-На **Steam Deck** запускайте NetLyro в режиме рабочего стола. Чтобы открывать его из игрового режима, в
+На **Steam Deck** удобнее всего Flatpak: в режиме рабочего стола откройте файл `.flatpak` в Discover. Запускайте
+NetLyro в режиме рабочего стола. Чтобы открывать его из игрового режима, в
 режиме рабочего стола откройте Steam → «Игры» → «Добавить стороннюю игру в мою библиотеку» и выберите
 NetLyro — ярлык уже будет в списке.
 

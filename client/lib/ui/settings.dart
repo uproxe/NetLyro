@@ -84,7 +84,7 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
   Map<String, bool> perms = {};
   /// Место, занятое на этом устройстве (`storage.info`).
   Map<String, dynamic> storage = {};
-  /// Windows: NetLyro запускается вместе с системой.
+  /// Компьютер: NetLyro запускается при входе в систему.
   bool autostart = false;
 
   @override
@@ -186,45 +186,69 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
     ];
   }
 
-  /// Windows: трей, уведомления, запуск вместе с системой (core/desktop.dart).
-  List<Widget> _windowsSection() => [
-        const SectionTitle('Работа в фоне'),
-        SwitchListTile(
-          secondary: const Icon(Icons.close_fullscreen),
-          title: const Text('Сворачивать в трей при закрытии'),
-          subtitle: Text(Desktop.closeToTray
-              ? 'Крестик прячет окно, а NetLyro остаётся на связи: сообщения и звонки приходят. Открыть — значком '
-                  'возле часов; выйти совсем — правой кнопкой по значку → «Выйти»'
-              : 'Крестик закрывает NetLyro — сообщения и звонки придут, только когда вы его откроете'),
-          value: Desktop.closeToTray,
-          onChanged: (v) async {
-            await Desktop.setCloseToTray(v);
-            if (mounted) setState(() {});
-          },
-        ),
-        SwitchListTile(
-          secondary: const Icon(Icons.notifications_outlined),
-          title: const Text('Уведомления'),
-          subtitle: const Text('Когда окно свёрнуто или не в фокусе — от кого сообщение или звонок (без текста)'),
-          value: Desktop.notifications,
-          onChanged: (v) async {
-            await Desktop.setNotifications(v);
-            if (mounted) setState(() {});
-          },
-        ),
-        SwitchListTile(
-          secondary: const Icon(Icons.power_settings_new),
-          title: const Text('Запускать вместе с Windows'),
-          subtitle: const Text('NetLyro стартует свёрнутым в трей и сразу на связи'),
-          value: autostart,
-          onChanged: (v) async {
-            final ok = await Desktop.setAutostart(v);
-            if (!ok) toast('Не получилось изменить автозапуск');
-            final now = await Desktop.autostart();
-            if (mounted) setState(() => autostart = now);
-          },
-        ),
-      ];
+  /// Компьютер: трей (строка меню на macOS), уведомления, запуск при входе в систему (core/desktop.dart).
+  List<Widget> _desktopSection() {
+    final mac = Platform.isMacOS;
+    final String trayText;
+    if (!Desktop.trayAvailable) {
+      trayText = Desktop.trayProblem == 'no-lib'
+          ? 'Значка нет: в системе не нашлась библиотека libayatana-appindicator3 (пакет '
+              'libayatana-appindicator3-1). Пока её нет, крестик закрывает NetLyro'
+          : 'Значка нет: в этой оболочке нет области значков (в GNOME её добавляет расширение '
+              '«AppIndicator and KStatusNotifierItem Support»). Пока её нет, крестик закрывает NetLyro';
+    } else if (Desktop.closeToTray) {
+      trayText = mac
+          ? 'Красный крестик прячет окно, а NetLyro остаётся на связи: сообщения и звонки приходят. Открыть — '
+              'значком в строке меню или в Dock; выйти совсем — ⌘Q или «Выйти из NetLyro» в меню значка'
+          : 'Крестик прячет окно, а NetLyro остаётся на связи: сообщения и звонки приходят. Открыть — значком '
+              'возле часов; выйти совсем — меню значка → «Выйти»';
+    } else {
+      trayText = 'Крестик закрывает NetLyro — сообщения и звонки придут, только когда вы его откроете';
+    }
+    return [
+      const SectionTitle('Работа в фоне'),
+      SwitchListTile(
+        secondary: const Icon(Icons.close_fullscreen),
+        title: Text(mac ? 'Оставаться в строке меню при закрытии окна' : 'Сворачивать в трей при закрытии'),
+        subtitle: Text(trayText),
+        value: Desktop.trayAvailable && Desktop.closeToTray,
+        onChanged: Desktop.trayAvailable
+            ? (v) async {
+                await Desktop.setCloseToTray(v);
+                if (mounted) setState(() {});
+              }
+            : null,
+      ),
+      SwitchListTile(
+        secondary: const Icon(Icons.notifications_outlined),
+        title: const Text('Уведомления'),
+        subtitle: const Text('Когда окно свёрнуто или не в фокусе — от кого сообщение или звонок (без текста)'),
+        value: Desktop.notifications,
+        onChanged: (v) async {
+          await Desktop.setNotifications(v);
+          if (mounted) setState(() {});
+        },
+      ),
+      SwitchListTile(
+        secondary: const Icon(Icons.power_settings_new),
+        title: Text(Platform.isWindows
+            ? 'Запускать вместе с Windows'
+            : mac
+                ? 'Открывать при входе в систему'
+                : 'Запускать при входе в систему'),
+        subtitle: Text(mac
+            ? 'NetLyro открывается сам и сразу на связи (нужна macOS 13 или новее)'
+            : 'NetLyro стартует свёрнутым в трей и сразу на связи'),
+        value: autostart,
+        onChanged: (v) async {
+          final ok = await Desktop.setAutostart(v);
+          if (!ok) toast('Не получилось изменить автозапуск');
+          final now = await Desktop.autostart();
+          if (mounted) setState(() => autostart = now);
+        },
+      ),
+    ];
+  }
 
   /// Звук звонков: устройства и (на Android) чем подавлять эхо.
   List<Widget> _audioSection() => [
@@ -512,7 +536,7 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
             ),
             if (Platform.isAndroid) ..._androidSection(),
             if (Platform.isIOS) ..._iosSection(),
-            if (Desktop.supported) ..._windowsSection(),
+            if (Desktop.supported) ..._desktopSection(),
             ..._audioSection(),
             const SectionTitle('Файлы'),
             ListTile(

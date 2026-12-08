@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=NetLyro
+GenericName=Мессенджер
+Comment=Приватный мессенджер со звонками
+Exec=netlyro
+Icon=io.github.uproxe.netlyro
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=мессенджер;чат;звонки;messenger;chat;
+StartupWMClass=io.github.uproxe.netlyro
