@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.uproxe.netlyro</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>NetLyro</name>
+  <summary>Приватный мессенджер со звонками</summary>
+  <description>
+    <p>Сообщения, файлы и аудиозвонки напрямую между устройствами со сквозным шифрованием. Сервер — свой
+    (netlyro-server): на нём нет ни переписки, ни файлов, ни звонков.</p>
+  </description>
+  <launchable type="desktop-id">io.github.uproxe.netlyro.desktop</launchable>
+  <url type="homepage">https://github.com/uproxe/NetLyro</url>
+  <developer id="io.github.uproxe">
+    <name>uproxe</name>
+  </developer>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-audio">intense</content_attribute>
+  </content_rating>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

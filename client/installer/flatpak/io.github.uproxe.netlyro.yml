@@ -1,0 +1,51 @@
+# Flatpak NetLyro — та же сборка для Linux, что в архиве tar.gz, в песочнице со средой GNOME.
+# Собирается в .github/workflows/client.yml (задача «Linux (Flatpak)»): вместо @GNOME@ подставляется самая
+# новая среда GNOME на Flathub, модуль значка в трее берётся из flathub/shared-modules.
+app-id: io.github.uproxe.netlyro
+runtime: org.gnome.Platform
+runtime-version: '@GNOME@'
+sdk: org.gnome.Sdk
+command: netlyro
+# Библиотеки модулей — в /app/lib: CMake новых сред GNOME иначе кладёт их в /app/lib64, где их не находят ни
+# pkg-config при сборке, ни загрузчик в песочнице.
+build-options:
+  libdir: /app/lib
+finish-args:
+  # окно (Wayland или X11) и видеокарта
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # сервер и прямые соединения с собеседниками
+  - --share=network
+  # звонки: динамик и микрофон
+  - --socket=pulseaudio
+  # принятые файлы — в «Загрузки»; файлы для отправки выбираются в окне системы (портал)
+  - --filesystem=xdg-download
+  # ключ базы — в связке ключей системы (GNOME Keyring, KWallet)
+  - --talk-name=org.freedesktop.secrets
+  # уведомления и значок в трее
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # «Запускать при входе в систему» — ярлык в ~/.config/autostart
+  - --filesystem=xdg-config/autostart:create
+modules:
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+  - name: netlyro
+    buildsystem: simple
+    sources:
+      - type: archive
+        path: NetLyro-linux-x64.tar.gz
+      - type: file
+        path: io.github.uproxe.netlyro.desktop
+      - type: file
+        path: io.github.uproxe.netlyro.metainfo.xml
+      - type: file
+        path: io.github.uproxe.netlyro.png
+    build-commands:
+      - mkdir -p /app/netlyro /app/bin
+      - cp -a netlyro lib data /app/netlyro/
+      - ln -s /app/netlyro/netlyro /app/bin/netlyro
+      - install -Dm644 io.github.uproxe.netlyro.png /app/share/icons/hicolor/512x512/apps/io.github.uproxe.netlyro.png
+      - install -Dm644 io.github.uproxe.netlyro.desktop /app/share/applications/io.github.uproxe.netlyro.desktop
+      - install -Dm644 io.github.uproxe.netlyro.metainfo.xml /app/share/metainfo/io.github.uproxe.netlyro.metainfo.xml

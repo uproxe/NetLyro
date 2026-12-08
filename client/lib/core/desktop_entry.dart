@@ -13,6 +13,7 @@ Future<void> ensureLinuxDesktopEntry() async {
   try {
     final exe = Platform.resolvedExecutable;
     if (exe.startsWith('/opt/') || exe.startsWith('/usr/')) return; // поставлено пакетом
+    if (Platform.environment['FLATPAK_ID'] != null) return; // Flatpak ставит ярлык сам
     final home = Platform.environment['HOME'] ?? '';
     if (home.isEmpty) return;
     final data = (Platform.environment['XDG_DATA_HOME'] ?? '').isNotEmpty
@@ -38,7 +39,7 @@ Type=Application
 Name=NetLyro
 GenericName=Мессенджер
 Comment=Приватный мессенджер со звонками
-Exec=${_quote(exe)}
+Exec=${desktopExecQuote(exe)}
 Icon=${await icon.exists() ? icon.path : appId}
 Terminal=false
 Categories=Network;InstantMessaging;Chat;
@@ -59,7 +60,7 @@ X-NetLyro-Portable=true
 }
 
 /// Путь в строке Exec по правилам freedesktop: в кавычках, с экранированием.
-String _quote(String path) {
+String desktopExecQuote(String path) {
   final esc = path.replaceAllMapped(RegExp(r'([\\"`$])'), (m) => '\\${m[1]}');
   return '"$esc"';
 }

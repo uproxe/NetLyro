@@ -14,6 +14,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:image/image.dart' as img;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:integration_test/integration_test.dart';
@@ -79,6 +80,17 @@ void main() {
     });
     await probe2.close();
     step('проба пройдена');
+
+    // Компьютер: окно, значок в трее (строке меню) и уведомления — код runner'а (platform/*/netlyro_desktop*,
+    // MainFlutterWindow.swift). Канал отвечает, ничего не падает; крестик здесь не трогаем.
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      const desktop = MethodChannel('netlyro/desktop');
+      final tray = await desktop.invokeMethod<Object>(
+          'setup', {'close_to_tray': false, 'tip': 'NetLyro', 'open': 'Открыть NetLyro', 'quit': 'Выйти'});
+      expect(tray, anyOf(isTrue, isFalse, 'ok', 'no-host', 'no-lib'), reason: 'ответ setup');
+      expect(await desktop.invokeMethod<bool>('active'), isA<bool>(), reason: 'ответ active');
+      step('компьютер: значок — $tray, окно отвечает');
+    }
 
     final dir = await Directory.systemTemp.createTemp('netlyro-e2e-');
     final e = Engine.I;

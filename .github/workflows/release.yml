@@ -74,7 +74,7 @@ jobs:
           VER: ${{ steps.runs.outputs.ver }}
         run: |
           gh run download "${{ steps.runs.outputs.client }}" -R "$REPO" -D dl/app \
-            -n netlyro-android -n netlyro-windows -n netlyro-linux -n netlyro-macos -n netlyro-ios
+            -n netlyro-android -n netlyro-windows -n netlyro-linux -n netlyro-flatpak -n netlyro-macos -n netlyro-ios
           gh run download "${{ steps.runs.outputs.server }}" -R "$REPO" -D dl/server \
             -n netlyro-server-linux-amd64 -n netlyro-server-linux-arm64 -n netlyro-server-windows-amd64
           mkdir out

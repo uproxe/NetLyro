@@ -117,7 +117,28 @@ def android():
 
 
 def linux():
-    patch(ROOT / "linux" / "runner" / "my_application.cc", [('"netlyro"', f'"{NAME}"')])
+    runner = ROOT / "linux" / "runner"
+    # Значок в трее, «крестик — свернуть в трей», уведомления, одна копия программы (platform/linux).
+    shutil.copy(PLAT / "linux" / "netlyro_desktop.h", runner / "netlyro_desktop.h")
+    patch(runner / "my_application.cc", [
+        ('"netlyro"', f'"{NAME}"'),
+        ('#include "flutter/generated_plugin_registrant.h"',
+         '#include "flutter/generated_plugin_registrant.h"\n#include "netlyro_desktop.h"'),
+        # Автозапуск при входе в систему — сразу в трей, без окна (если значок будет).
+        ("  gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));",
+         "  if (!netlyro_desktop::KeepHidden()) {\n"
+         "    gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));\n  }"),
+        # Повторный запуск, пока программа работает, показывает её окно, а не открывает второе.
+        ("  MyApplication* self = MY_APPLICATION(application);\n\n  GtkWindow* window =",
+         "  MyApplication* self = MY_APPLICATION(application);\n"
+         "  if (netlyro_desktop::Present()) {\n    return;\n  }\n\n  GtkWindow* window ="),
+        ("  fl_register_plugins(FL_PLUGIN_REGISTRY(view));",
+         "  fl_register_plugins(FL_PLUGIN_REGISTRY(view));\n  netlyro_desktop::Attach(window, view);"),
+        ("  g_application_activate(application);\n  *exit_status = 0;",
+         "  if (!netlyro_desktop::SkipActivate(application)) {\n    g_application_activate(application);\n  }\n"
+         "  *exit_status = 0;"),
+        ("G_APPLICATION_NON_UNIQUE", "netlyro_desktop::AppFlags()"),
+    ])
 
 
 def windows():
@@ -158,7 +179,8 @@ def windows():
 
 def macos():
     runner = ROOT / "macos" / "Runner"
-    for f in ("Release.entitlements", "DebugProfile.entitlements"):
+    # Значок в строке меню, «закрыть окно — остаться на связи», уведомления, открытие при входе в систему.
+    for f in ("Release.entitlements", "DebugProfile.entitlements", "AppDelegate.swift", "MainFlutterWindow.swift"):
         shutil.copy(PLAT / "macos" / f, runner / f)
     patch(runner / "Configs" / "AppInfo.xcconfig", [("PRODUCT_NAME = netlyro", f"PRODUCT_NAME = {NAME}")])
     # Без описания macOS закрывает приложение при первом обращении к микрофону.

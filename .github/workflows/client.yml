@@ -741,7 +741,7 @@ jobs:
           Maintainer: uproxe <uproge@icloud.com>
           Installed-Size: $SIZE
           Depends: $DEPS
-          Recommends: pipewire-pulse | pulseaudio, gnome-keyring | kwalletmanager
+          Recommends: pipewire-pulse | pulseaudio, gnome-keyring | kwalletmanager, libayatana-appindicator3-1
           Homepage: https://github.com/uproxe/NetLyro
           Description: NetLyro — приватный мессенджер со звонками
            Сообщения, файлы до 1 ГБ и аудиозвонки напрямую между устройствами со сквозным
@@ -769,6 +769,64 @@ jobs:
         with:
           name: netlyro-linux
           path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  flatpak:
+    name: Linux (Flatpak)
+    # Та же сборка, что в архиве tar.gz, — в песочнице со средой GNOME (Steam Deck, Fedora, любой Linux с Flatpak).
+    needs: linux
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: netlyro-linux
+          path: ${{ runner.temp }}/linux
+      - name: Сборка Flatpak
+        working-directory: client/installer/flatpak
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flatpak flatpak-builder dbus >/dev/null
+          # Песочнице flatpak-builder нужны пространства имён пользователя — Ubuntu 24.04 их ограничивает.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          # Самая новая среда GNOME на Flathub: у старых заканчивается поддержка.
+          GNOME=$(flatpak remote-ls --user --runtime --columns=ref flathub \
+            | sed -n 's#^\(runtime/\)\{0,1\}org\.gnome\.Platform/x86_64/\([0-9][0-9]*\)$#\2#p' | sort -n | tail -1)
+          test -n "$GNOME" && echo "среда GNOME $GNOME"
+          VER=$(tr -d ' \r\n' < ../../../VERSION)
+          sed -i "s/@GNOME@/$GNOME/" io.github.uproxe.netlyro.yml
+          sed -i "s/@VERSION@/$VER/; s/@DATE@/$(date -u +%F)/" io.github.uproxe.netlyro.metainfo.xml
+          cp "$RUNNER_TEMP"/linux/NetLyro-*-linux-x64.tar.gz NetLyro-linux-x64.tar.gz
+          # Модуль значка в трее (libayatana-appindicator) — общий модуль Flathub, закреплён на коммите.
+          git clone -q https://github.com/flathub/shared-modules.git
+          git -C shared-modules checkout -q 34add58f536223b780a3c9f077980cdaa51fc81f
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean \
+            --repo="$RUNNER_TEMP/repo" "$RUNNER_TEMP/build" io.github.uproxe.netlyro.yml
+          mkdir -p "$RUNNER_TEMP/out"
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            "$RUNNER_TEMP/repo" "$RUNNER_TEMP/out/NetLyro-$VER-linux-x64.flatpak" io.github.uproxe.netlyro
+          ls -la "$RUNNER_TEMP/out"
+      - name: Flatpak ставится, все библиотеки на месте
+        run: |
+          flatpak install --user -y --noninteractive "$RUNNER_TEMP"/out/*.flatpak
+          flatpak info --user io.github.uproxe.netlyro | sed -n '1,12p'
+          dbus-run-session -- flatpak run --user --command=sh io.github.uproxe.netlyro -c '
+            set -e
+            test -x /app/netlyro/netlyro
+            test -e /app/lib/libayatana-appindicator3.so.1
+            # программа (модули Flutter находят libflutter_linux_gtk.so через неё), движок, WebRTC и значок в трее
+            if ldd /app/netlyro/netlyro /app/netlyro/lib/libnetlyro_ffi.so /app/netlyro/lib/libwebrtc.so \
+                 /app/lib/libayatana-appindicator3.so.1 | grep "not found"; then
+              exit 1
+            fi
+            echo "в среде GNOME все библиотеки найдены, библиотека значка в трее на месте"'
+      - uses: actions/upload-artifact@v6
+        with:
+          name: netlyro-flatpak
+          path: ${{ runner.temp }}/out/*.flatpak
           if-no-files-found: error
 
   windows:
