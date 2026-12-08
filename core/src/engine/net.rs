@@ -34,8 +34,9 @@ fn forward(mut events: mpsc::Receiver<Value>, tx: mpsc::UnboundedSender<Input>, 
     });
 }
 
-pub(crate) fn forward_link(events: mpsc::Receiver<Value>, tx: mpsc::UnboundedSender<Input>) {
-    forward(events, tx, true, 0);
+/// События соединения нового устройства; `generation` — номер соединения (после обрыва их несколько).
+pub(crate) fn forward_link(events: mpsc::Receiver<Value>, tx: mpsc::UnboundedSender<Input>, generation: u64) {
+    forward(events, tx, true, generation);
 }
 
 impl Core {

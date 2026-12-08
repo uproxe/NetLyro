@@ -311,29 +311,46 @@ class _LinkDeviceScreenState extends State<LinkDeviceScreen> with EngineEvents {
   String manual = '';
   String error = '';
   bool busy = false;
+  // Связь с сервером прервалась (свернули приложение, сменилась сеть) — движок переподключается сам.
+  bool offline = false;
+  // Пока идёт привязка, свёрнутое приложение не должно засыпать (Android — служба, iPhone — работа в фоне).
+  bool held = false;
+  bool done = false;
 
   @override
   void initState() {
     super.initState();
     listen('link.need_code', (_) => setState(() => phase = 'code'));
     listen('link.progress', (v) => setState(() => phase = v['phase'] == 'approving' ? 'approving' : 'wait'));
+    listen('link.net', (v) => setState(() => offline = v['online'] != true));
     listen('link.done', (_) {
+      done = true;
       Navigator.popUntil(context, (r) => r.isFirst);
       widget.onDone();
     });
-    listen('link.rejected', (v) => setState(() {
-          phase = 'form';
-          error = 'Запрос отклонён на другом устройстве.';
-        }));
-    listen('link.error', (v) => setState(() {
-          phase = 'form';
-          error = '${v['message'] ?? 'Не получилось'}';
-        }));
+    listen('link.rejected', (v) => _failed('Запрос отклонён на другом устройстве.'));
+    listen('link.error', (v) => _failed('${v['message'] ?? 'Не получилось'}'));
+  }
+
+  void _failed(String message) {
+    _hold(false);
+    setState(() {
+      phase = 'form';
+      offline = false;
+      error = message;
+    });
+  }
+
+  void _hold(bool on) {
+    if (held == on) return;
+    held = on;
+    linkHold(on);
   }
 
   @override
   void dispose() {
     if (phase != 'form') Engine.I.req('link.cancel').catchError((_) => null);
+    if (!done) _hold(false);
     super.dispose();
   }
 
@@ -356,10 +373,12 @@ class _LinkDeviceScreenState extends State<LinkDeviceScreen> with EngineEvents {
         'password': pass.text,
         'device_name': name.text.trim(),
       });
+      _hold(true);
       setState(() {
         qr = '${r['qr'] ?? ''}';
         manual = '${r['code'] ?? ''}';
         phase = 'qr';
+        offline = false;
       });
     } catch (e) {
       setState(() => error = humanError(e));
@@ -373,10 +392,7 @@ class _LinkDeviceScreenState extends State<LinkDeviceScreen> with EngineEvents {
       await Engine.I.req('link.code', {'code': code.text.trim()});
       setState(() => phase = 'wait');
     } catch (e) {
-      setState(() {
-        phase = 'form';
-        error = humanError(e);
-      });
+      _failed(humanError(e));
     }
   }
 
@@ -388,6 +404,7 @@ class _LinkDeviceScreenState extends State<LinkDeviceScreen> with EngineEvents {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 480),
           child: ListView(padding: const EdgeInsets.all(20), children: [
+            if (offline && phase != 'form') _offline(),
             if (phase == 'form') ..._form(),
             if (phase == 'qr') ..._qr(),
             if (phase == 'code') ..._code(),
@@ -431,6 +448,20 @@ class _LinkDeviceScreenState extends State<LinkDeviceScreen> with EngineEvents {
         ),
       ];
 
+  Widget _offline() => Container(
+        margin: const EdgeInsets.only(bottom: 16),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: const Color(0xFF3B2A0B), borderRadius: BorderRadius.circular(10)),
+        child: const Row(children: [
+          Icon(Icons.cloud_off, color: Colors.amber),
+          SizedBox(width: 12),
+          Expanded(
+            child: Text('Связь с сервером прервалась — переподключаюсь. Привязка продолжится сама, '
+                'начинать заново не нужно.'),
+          ),
+        ]),
+      );
+
   List<Widget> _qr() => [
         const Text('На устройстве, где уже выполнен вход, откройте «Устройства» → «Добавить устройство» '
             'и введите этот код (или отсканируйте QR-код, если есть камера).'),
@@ -457,6 +488,12 @@ class _LinkDeviceScreenState extends State<LinkDeviceScreen> with EngineEvents {
         const Center(child: CircularProgressIndicator()),
         const SizedBox(height: 8),
         const Text('Жду другое устройство…', textAlign: TextAlign.center, style: TextStyle(color: brandMuted)),
+        const SizedBox(height: 12),
+        const Text(
+          'Можно свернуть приложение, чтобы переслать код, — привязка продолжится.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: brandMuted, fontSize: 12),
+        ),
       ];
 
   List<Widget> _code() => [

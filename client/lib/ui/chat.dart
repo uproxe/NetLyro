@@ -339,7 +339,9 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
         : online
             ? 'в сети'
             : 'не в сети — сообщения уйдут, когда появится';
-    return Scaffold(
+    // Тот же фон с узором, что и у списка чатов.
+    return PatternBackground(child: Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: saved ? _savedBar() : AppBar(
         titleSpacing: 0,
         title: InkWell(
@@ -466,7 +468,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
             ),
           ),
       ]),
-    );
+    ));
   }
 
   /// Заголовок «Избранного»: без собеседника, звонка и состояния связи.
@@ -494,63 +496,67 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
   }
 
   Widget _input() {
-    return SafeArea(
-      top: false,
-      child: Container(
-        color: brandSurface,
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          IconButton(
-            tooltip: 'Смайлики',
-            icon: Icon(emoji ? Icons.keyboard : Icons.emoji_emotions_outlined),
-            onPressed: () {
-              setState(() => emoji = !emoji);
-              if (emoji) {
-                focus.unfocus();
-              } else {
-                focus.requestFocus();
-              }
-            },
-          ),
-          IconButton(tooltip: 'Файл', icon: const Icon(Icons.attach_file), onPressed: _attach),
-          Expanded(
-            child: Focus(
-              onKeyEvent: (node, ev) {
-                if (isDesktop &&
-                    ev is KeyDownEvent &&
-                    (ev.logicalKey == LogicalKeyboardKey.enter || ev.logicalKey == LogicalKeyboardKey.numpadEnter) &&
-                    !HardwareKeyboard.instance.isShiftPressed) {
-                  _send();
-                  return KeyEventResult.handled;
+    // Цвет и под полосой жестов (её отступ — снаружи строки ввода), чтобы там не просвечивал узор.
+    return ColoredBox(
+      color: brandSurface,
+      child: SafeArea(
+        top: false,
+        child: Container(
+          color: brandSurface,
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            IconButton(
+              tooltip: 'Смайлики',
+              icon: Icon(emoji ? Icons.keyboard : Icons.emoji_emotions_outlined),
+              onPressed: () {
+                setState(() => emoji = !emoji);
+                if (emoji) {
+                  focus.unfocus();
+                } else {
+                  focus.requestFocus();
                 }
-                return KeyEventResult.ignored;
               },
-              child: TextField(
-                controller: text,
-                focusNode: focus,
-                minLines: 1,
-                maxLines: 6,
-                maxLength: 8000,
-                textCapitalization: TextCapitalization.sentences,
-                keyboardType: TextInputType.multiline,
-                onTap: () {
-                  if (emoji) setState(() => emoji = false);
+            ),
+            IconButton(tooltip: 'Файл', icon: const Icon(Icons.attach_file), onPressed: _attach),
+            Expanded(
+              child: Focus(
+                onKeyEvent: (node, ev) {
+                  if (isDesktop &&
+                      ev is KeyDownEvent &&
+                      (ev.logicalKey == LogicalKeyboardKey.enter || ev.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+                      !HardwareKeyboard.instance.isShiftPressed) {
+                    _send();
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
                 },
-                decoration: InputDecoration(
-                  hintText: saved ? 'Заметка' : 'Сообщение',
-                  counterText: '',
-                  isDense: true,
-                  contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: TextField(
+                  controller: text,
+                  focusNode: focus,
+                  minLines: 1,
+                  maxLines: 6,
+                  maxLength: 8000,
+                  textCapitalization: TextCapitalization.sentences,
+                  keyboardType: TextInputType.multiline,
+                  onTap: () {
+                    if (emoji) setState(() => emoji = false);
+                  },
+                  decoration: InputDecoration(
+                    hintText: saved ? 'Заметка' : 'Сообщение',
+                    counterText: '',
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  ),
                 ),
               ),
             ),
-          ),
-          IconButton(
-            tooltip: 'Отправить',
-            icon: Icon(editing != null ? Icons.check : Icons.send, color: brandAccent),
-            onPressed: _send,
-          ),
-        ]),
+            IconButton(
+              tooltip: 'Отправить',
+              icon: Icon(editing != null ? Icons.check : Icons.send, color: brandAccent),
+              onPressed: _send,
+            ),
+          ]),
+        ),
       ),
     );
   }
@@ -673,7 +679,11 @@ class _FileBody extends StatelessWidget {
             '${online == 0 ? ' (не в сети)' : ''}';
     return switch (s) {
       'done' => n == 0 ? 'на этом устройстве (единственная копия)' : 'на этом устройстве, $where',
-      'accepted' => 'скачается, когда ваше устройство с копией будет в сети',
+      'accepted' => f['source_connected'] == true
+          ? 'запрашиваю у вашего устройства с копией…'
+          : f['source_online'] == true
+              ? 'соединяюсь с вашим устройством с копией…'
+              : 'скачается, когда ваше устройство с копией будет в сети',
       'transferring' => 'скачивается с вашего устройства',
       'failed' => 'не скачался: ${f['error']}',
       _ => n == 0

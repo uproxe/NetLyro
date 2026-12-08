@@ -104,13 +104,30 @@ impl Core {
         v
     }
 
-    /// Для интерфейса: есть ли копия здесь и на скольких своих устройствах ещё.
+    /// Для интерфейса: есть ли копия здесь и на скольких своих устройствах ещё; если скачивается — в сети
+    /// ли устройство, с которого скачиваем, и есть ли с ним соединение.
     pub(crate) fn saved_file_json(&self, row: &FileRow, v: &mut Value) {
         let src = self.saved_sources(&row.id);
         v["saved"] = json!(true);
         v["here"] = json!(row.state == "done");
         v["holders"] = json!(src.len());
         v["holders_online"] = json!(src.iter().filter(|d| self.dev_online(d)).count());
+        if let Some(d) = self.xfer.wanted.get(&row.id) {
+            v["source_online"] = json!(self.dev_online(d));
+            v["source_connected"] = json!(self.peers.conns.get(d).is_some_and(|c| c.msg_open));
+        }
+    }
+
+    /// Соединение со своим устройством появилось или пропало: обновить состояние скачиваемых с него файлов.
+    pub(crate) fn saved_touch(&mut self, dev: &str) {
+        let ids: Vec<String> = self.xfer.wanted.iter().filter(|(_, d)| *d == dev).map(|(f, _)| f.clone()).collect();
+        for id in ids {
+            if let Ok(Some(r)) = self.db().file_get(&id)
+                && r.chat == SAVED_CHAT
+            {
+                self.emit_msg_id(&r.msg_id);
+            }
+        }
     }
 
     /// Файл, который это устройство сейчас отдаёт своему (его состояние не меняется).
@@ -261,6 +278,11 @@ impl Core {
         let Some(dev) = self.saved_sources(id).into_iter().next() else {
             return Err(Error::Invalid("копии этого файла нет ни на одном другом вашем устройстве".into()));
         };
+        let connected = self.peers.conns.get(&dev).is_some_and(|c| c.msg_open);
+        tracing_log(&format!(
+            "файл Избранного {id}: скачиваю со своего устройства {dev} (в сети: {}, соединение: {connected})",
+            self.dev_online(&dev)
+        ));
         row.peer = dev.clone();
         row.state = "accepted".into();
         row.error.clear();
@@ -383,6 +405,11 @@ impl Core {
         let row = self.db().file_get(&c.id)?.filter(|r| r.chat == SAVED_CHAT);
         match kind {
             file_kind::ACCEPT | file_kind::RESUME => {
+                tracing_log(&format!(
+                    "файл Избранного {}: своё устройство {dev} просит с куска {}",
+                    c.id,
+                    c.from.unwrap_or(0)
+                ));
                 let dir = self.vault_dir();
                 let offer = row
                     .as_ref()
@@ -392,6 +419,7 @@ impl Core {
                 match offer {
                     Some(o) => self.saved_serve(dev, &o, c.from.unwrap_or(0)).await?,
                     None => {
+                        tracing_log(&format!("файл Избранного {}: копии здесь нет — отказываю {dev}", c.id));
                         self.send_dc(
                             dev,
                             file_kind::CANCEL,
@@ -435,7 +463,13 @@ impl Core {
         if let Some(h) = self.xfer.sending.remove(&key) {
             h.abort();
         }
-        let Some(conn) = self.peers.conns.get(dev).filter(|c| c.msg_open).map(|c| c.id.clone()) else { return Ok(()) };
+        let Some(conn) = self.peers.conns.get(dev).filter(|c| c.msg_open).map(|c| c.id.clone()) else {
+            tracing_log(&format!(
+                "файл Избранного {}: соединения с {dev} уже нет — отдам, когда попросит снова",
+                offer.id
+            ));
+            return Ok(());
+        };
         let reader = match vault::SealedReader::open(&self.vault_dir(), offer, from) {
             Ok(r) => r,
             Err(e) => {

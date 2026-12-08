@@ -16,6 +16,7 @@ import '../core/platform.dart';
 import 'audio_devices.dart';
 import 'common.dart';
 import 'home.dart';
+import 'log.dart';
 
 /// Смена пароля. `forced` — администратор выдал временный пароль: без смены сервер не работает.
 Future<void> changePasswordDialog(BuildContext context, {bool forced = false}) async {
@@ -508,6 +509,12 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
               title: Text('NetLyro'),
               subtitle: Text('Сообщения, файлы и звонки — напрямую между устройствами, со сквозным шифрованием. '
                   'Сервер не хранит ни сообщений, ни файлов, ни звонков.'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.receipt_long_outlined),
+              title: const Text('Журнал работы'),
+              subtitle: const Text('Что происходило с соединениями и файлами — если что-то не работает'),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const LogScreen())),
             ),
             const SizedBox(height: 24),
           ]);

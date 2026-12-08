@@ -38,6 +38,11 @@ pub struct Report {
     /// Отпечаток своей аватарки и аватарки собеседника (пустой — нет).
     pub avatar: String,
     pub peer_avatar: String,
+    /// Файлов «Избранного» здесь (скачанных или своих), куда расшифрован последний и за сколько секунд от
+    /// запуска он скачался.
+    pub saved_files: u32,
+    pub saved_export: String,
+    pub saved_seconds: f64,
     pub calls: Vec<CallReport>,
     pub seconds: f64,
 }
@@ -86,8 +91,12 @@ pub struct Opts {
     pub expect_file: bool,
     /// Записать столько заметок в «Избранное» (первую — изменить) и сохранить туда одно сообщение переписки.
     pub notes: u32,
-    /// Положить этот файл в «Избранное».
+    /// Положить этот файл в «Избранное» (через столько секунд после запуска — когда свои устройства уже
+    /// на связи).
     pub saved_file: Option<PathBuf>,
+    pub saved_delay: Duration,
+    /// Дождаться стольких файлов «Избранного» здесь и расшифровать последний.
+    pub expect_saved_files: u32,
     /// Поставить себе аватарку из этого файла.
     pub avatar: Option<PathBuf>,
     /// Дождаться аватарки собеседника.
@@ -312,6 +321,10 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
     if let Some(p) = &o.saved_file {
         let key = format!("saved:{}", p.display());
         if !marks.get(&key).copied().unwrap_or(false) {
+            if !o.saved_delay.is_zero() {
+                log(format!("через {} с кладу файл в Избранное", o.saved_delay.as_secs()));
+                tokio::time::sleep(o.saved_delay).await;
+            }
             c.req("files.send", json!({"chat": SAVED, "path": p.display().to_string()})).await?;
             marks.insert(key, true);
             save_marks(data, &marks)?;
@@ -335,6 +348,7 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
     let mut link_accepted = false;
     let mut done_at: Option<Instant> = None;
     let mut last_check = Instant::now() - Duration::from_secs(1);
+    let mut export_asked = false;
     loop {
         if Instant::now() > deadline {
             return Err("тайм-аут".into());
@@ -376,6 +390,8 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
                     rep.approved_device = true;
                 }
                 "link.error" => return Err(format!("привязка: {}", ev["message"])),
+                "file.exported" => rep.saved_export = ev["path"].as_str().unwrap_or_default().to_owned(),
+                "file.error" if ev["id"].is_string() => return Err(format!("файл Избранного: {}", ev["message"])),
                 "call" => calls.on_event(c, o, rep, &ev["call"]).await?,
                 "closed" | "revoked" => log(format!("событие {}: {ev}", ev["e"])),
                 _ => {}
@@ -386,11 +402,19 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
             (&o.approve_qr, &o.approve_code, &link_id, link_accepted)
             && let Ok(qr) = std::fs::read_to_string(qr_file)
         {
-            let r = c.req("link.accept", json!({"link_id": id, "code": qr.trim()})).await?;
-            let code = r["check_code"].as_str().unwrap_or_default();
-            write_atomic(code_file, code)?;
-            log(format!("QR-код принят, проверочный код {code}"));
-            link_accepted = true;
+            // Сразу после обрыва связи с сервером (его устраивает испытание) движок ещё переподключается.
+            match c.req("link.accept", json!({"link_id": id, "code": qr.trim()})).await {
+                Ok(r) => {
+                    let code = r["check_code"].as_str().unwrap_or_default();
+                    write_atomic(code_file, code)?;
+                    log(format!("QR-код принят, проверочный код {code}"));
+                    link_accepted = true;
+                }
+                Err(e) => {
+                    log(format!("QR-код пока не принят: {e} — повторю"));
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
         }
         calls.tick(c, o).await;
         if last_check.elapsed() < Duration::from_millis(500) {
@@ -478,11 +502,35 @@ async fn run_inner(c: &mut Client, data: &Path, o: &Opts, rep: &mut Report, star
             }
         }
 
+        // Файлы «Избранного»: скачались со своего устройства сами; последний — расшифровать и сверить.
+        if o.expect_saved_files > 0 && rep.saved_export.is_empty() {
+            let notes = c.req("messages.list", json!({"chat": SAVED, "limit": 500})).await?;
+            let done: Vec<(i64, String)> = notes
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| m["kind"] == "file" && m["file"]["state"] == "done")
+                .filter_map(|m| Some((m["ts"].as_i64().unwrap_or(0), m["file"]["id"].as_str()?.to_owned())))
+                .collect();
+            rep.saved_files = done.len() as u32;
+            if rep.saved_files >= o.expect_saved_files
+                && !export_asked
+                && let Some((_, id)) = done.iter().max()
+            {
+                rep.saved_seconds = started.elapsed().as_secs_f64();
+                log(format!("файлов Избранного здесь: {}, расшифровываю последний", rep.saved_files));
+                c.req("files.export", json!({"id": id, "purpose": "save"})).await?;
+                export_asked = true;
+            }
+        }
+        let saved_ok = o.expect_saved_files == 0 || !rep.saved_export.is_empty();
+
         let calls_ok =
             rep.calls.iter().filter(|r| o.expect_call_result.is_empty() || r.result == o.expect_call_result).count()
                 as u32
                 >= o.expect_calls;
         let finished = calls_ok
+            && saved_ok
             && (!o.expect_peer_avatar || !rep.peer_avatar.is_empty())
             && rep.messages_delivered >= o.send_messages
             && rep.messages_received >= o.expect_messages
@@ -632,6 +680,8 @@ pub struct LinkReport {
     pub own_avatar: String,
     pub link_seconds: f64,
     pub history_seconds: f64,
+    /// Сколько раз во время привязки связь с сервером обрывалась и восстанавливалась.
+    pub link_reconnects: u32,
     pub connections: Vec<ConnReport>,
 }
 
@@ -686,6 +736,11 @@ async fn link_inner(c: &mut Client, o: &LinkOpts, rep: &mut LinkReport, started:
             match ev["e"].as_str().unwrap_or_default() {
                 "link.need_code" => need_code = true,
                 "link.done" => rep.linked = true,
+                "link.net" if ev["online"] == false => log("связь с сервером прервалась — движок переподключается"),
+                "link.net" => {
+                    rep.link_reconnects += 1;
+                    log("снова на связи с сервером, привязка продолжается");
+                }
                 "link.error" | "link.rejected" => return Err(format!("привязка: {}", ev["message"])),
                 _ => {}
             }

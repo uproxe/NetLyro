@@ -116,6 +116,11 @@ pub(crate) enum Internal {
         dev: String,
         result: Result<PathBuf>,
     },
+    /// Новое устройство переподключилось к запросу на привязку (или не смогло).
+    LinkWs {
+        link_id: String,
+        result: Box<Result<(Ws, mpsc::Receiver<Value>)>>,
+    },
     /// Файл положен в хранилище «Избранного».
     SavedStored {
         sender: String,
@@ -527,6 +532,10 @@ impl Core {
             Internal::IncomingOpened { id, result } => self.file_opened(&id, *result).await,
             Internal::IncomingFinished { id, dev, result } => self.file_finished(&id, &dev, result).await,
             Internal::SavedStored { sender, result } => self.saved_stored(&sender, *result).await,
+            Internal::LinkWs { link_id, result } => {
+                self.link_reconnected(&link_id, *result).await;
+                Ok(())
+            }
             Internal::SavedExported { id, purpose, result } => {
                 self.saved_exported(&id, &purpose, *result);
                 Ok(())
@@ -609,6 +618,7 @@ impl Core {
             "files.drop_local" => self.saved_drop(&s("id"), b["force"].as_bool().unwrap_or(false)).await,
             "files.export" => self.saved_export(&s("id"), &s("purpose")),
             "storage.info" => self.storage_info(),
+            "log.get" => Ok(log_json()),
             "storage.clear" => self.storage_clear(b["unique"].as_bool().unwrap_or(false)).await,
             "devices.list" => self.devices_list().await,
             "devices.revoke" => self.device_revoke(&s("id")).await,
@@ -683,9 +693,13 @@ pub fn error_json(e: &Error) -> Value {
     json!({"code": code, "message": e.to_string()})
 }
 
-/// Журнал движка — в stderr (в приложении его можно перенаправить).
-/// Журнал движка: в stderr, а если задана переменная окружения `NETLYRO_LOG` — ещё и в этот файл
-/// (у приложения на компьютере stderr обычно никуда не выводится).
+/// Последние строки журнала (для «Журнала работы» в настройках): время в миллисекундах и текст.
+static LOG: std::sync::Mutex<std::collections::VecDeque<(u64, String)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+const LOG_LINES: usize = 3000;
+
+/// Журнал движка: в stderr, в память (последние строки видны в настройках приложения), а если задана
+/// переменная окружения `NETLYRO_LOG` — ещё и в этот файл. Текстов сообщений в журнале нет.
 pub fn tracing_log(s: &str) {
     let ms = now_ms();
     let line = format!(
@@ -696,10 +710,23 @@ pub fn tracing_log(s: &str) {
         ms % 1000
     );
     eprintln!("{line}");
+    if let Ok(mut log) = LOG.lock() {
+        if log.len() >= LOG_LINES {
+            log.pop_front();
+        }
+        log.push_back((ms.max(0) as u64, s.to_owned()));
+    }
     if let Some(p) = std::env::var_os("NETLYRO_LOG") {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
             let _ = writeln!(f, "{line}");
         }
     }
+}
+
+/// Журнал для интерфейса: `[{t: мс, s: текст}]`, старые строки первыми.
+pub fn log_json() -> Value {
+    let lines: Vec<Value> =
+        LOG.lock().map(|log| log.iter().map(|(t, s)| json!({"t": t, "s": s})).collect()).unwrap_or_default();
+    json!({"lines": lines, "version": env!("CARGO_PKG_VERSION")})
 }

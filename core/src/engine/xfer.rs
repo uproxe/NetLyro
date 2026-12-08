@@ -33,6 +33,8 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const SAVE_EVERY: Duration = Duration::from_secs(3);
 /// Нет кусков дольше этого — попросить продолжить заново.
 const STALL: Duration = Duration::from_secs(20);
+/// После стольких просьб без ответа соединение открывается заново.
+const STALL_RECONNECT: u32 = 3;
 
 #[derive(Default)]
 pub(crate) struct Transfers {
@@ -56,6 +58,8 @@ pub(crate) struct Transfers {
     pub saved_check: Option<Instant>,
     /// «Избранное»: копии на месте — проверено после запуска.
     pub saved_verified: bool,
+    /// Сколько раз подряд просили продолжить, а куски так и не пошли.
+    pub stalls: HashMap<String, u32>,
 }
 
 /// Сколько ждать `file.ready` от получателя. Версии до 0.5 его не присылают — тогда отправка
@@ -423,6 +427,11 @@ impl Core {
         let from = inc.next_index();
         if !self.peers.conns.get(&dev).is_some_and(|c| c.msg_open) {
             // Соединения нет — оно откроется (файл ждёт этого устройства), тогда и попросим.
+            tracing_log(&format!(
+                "файл {id}: жду соединения с {dev} (в сети: {}, соединение: {})",
+                self.dev_online(&dev),
+                if self.peers.conns.contains_key(&dev) { "устанавливается" } else { "нет" }
+            ));
             return Ok(());
         }
         let k = if from == 0 { file_kind::ACCEPT } else { file_kind::RESUME };
@@ -473,6 +482,7 @@ impl Core {
             }
         };
         self.xfer.last_chunk.insert(id.to_owned(), Instant::now());
+        self.xfer.stalls.remove(id);
         if self.xfer.receiving.insert(id.to_owned()) {
             self.file_state(id, "transferring", "")?;
         }
@@ -489,6 +499,7 @@ impl Core {
 
     pub async fn file_finished(&mut self, id: &str, dev: &str, result: Result<PathBuf>) -> Result<()> {
         self.xfer.wanted.remove(id);
+        self.xfer.stalls.remove(id);
         self.xfer.receiving.remove(id);
         self.xfer.last_chunk.remove(id);
         self.close_file_channel(dev, id).await;
@@ -576,6 +587,7 @@ impl Core {
 
     pub(crate) fn drop_incoming(&mut self, id: &str) {
         self.xfer.wanted.remove(id);
+        self.xfer.stalls.remove(id);
         self.xfer.receiving.remove(id);
         self.xfer.last_chunk.remove(id);
         self.xfer.progress.remove(id);
@@ -718,6 +730,7 @@ impl Core {
                 let _ = self.file_state(&id, "accepted", "");
             }
         }
+        self.saved_touch(dev);
     }
 
     /// Канал `msg` с устройством открыт — попросить продолжить принимаемые с него файлы.
@@ -728,6 +741,7 @@ impl Core {
                 tracing_log(&format!("файл {id}: {e}"));
             }
         }
+        self.saved_touch(dev);
         Ok(())
     }
 
@@ -815,6 +829,22 @@ impl Core {
             .map(|(id, _)| id.clone())
             .collect();
         for id in stalled {
+            let n = {
+                let n = self.xfer.stalls.entry(id.clone()).or_insert(0);
+                *n += 1;
+                *n
+            };
+            // Просили дважды, а кусков нет: соединение, видимо, только числится открытым (телефон сменил
+            // сеть, приложение засыпало). Закрываем — откроется новое, и попросим снова.
+            if n >= STALL_RECONNECT
+                && let Some(dev) = self.xfer.wanted.get(&id).cloned()
+                && !self.xfer_active_with(&dev)
+            {
+                tracing_log(&format!("файл {id}: с {dev} ничего не приходит — открываю соединение заново"));
+                self.xfer.stalls.remove(&id);
+                self.close_conn(&dev, "stalled").await;
+                continue;
+            }
             tracing_log(&format!("файл {id}: нет данных {} с — прошу продолжить", STALL.as_secs()));
             if let Err(e) = self.file_request(&id).await {
                 tracing_log(&format!("файл {id}: {e}"));

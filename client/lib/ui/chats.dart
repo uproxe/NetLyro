@@ -61,20 +61,7 @@ class _ChatsPageState extends State<ChatsPage> with EngineEvents {
 
   @override
   Widget build(BuildContext context) {
-    // Фон: тёмно-синий переход и бесшовный узор из мелких значков на тему общения (assets/pattern.png —
-    // плитка 360×360 при плотности ×3, перерисовывается client/tool/pattern.py).
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment(0.35, 1),
-          colors: [Color(0xFF10224A), Color(0xFF0C1834), Color(0xFF0A1226)],
-          stops: [0, 0.55, 1],
-        ),
-        image: DecorationImage(image: AssetImage('assets/pattern.png'), repeat: ImageRepeat.repeat, scale: 3),
-      ),
-      child: _page(context),
-    );
+    return PatternBackground(child: _page(context));
   }
 
   Widget _page(BuildContext context) {

@@ -121,6 +121,27 @@ Future<String?> askText(
 /// Чат «Избранное» — заметки для себя (идентификатор в ядре; логин собеседника с `@` не начинается).
 const savedChat = '@saved';
 
+/// Фон списка чатов и переписки: тёмно-синий переход и бесшовный узор из мелких значков на тему общения
+/// (assets/pattern.png — плитка 360×360 при плотности ×3, перерисовывается client/tool/pattern.py).
+/// У Scaffold внутри — прозрачный фон.
+class PatternBackground extends StatelessWidget {
+  const PatternBackground({super.key, required this.child});
+  final Widget child;
+
+  static const decoration = BoxDecoration(
+    gradient: LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment(0.35, 1),
+      colors: [Color(0xFF10224A), Color(0xFF0C1834), Color(0xFF0A1226)],
+      stops: [0, 0.55, 1],
+    ),
+    image: DecorationImage(image: AssetImage('assets/pattern.png'), repeat: ImageRepeat.repeat, scale: 3),
+  );
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(decoration: decoration, child: child);
+}
+
 /// Значок «Избранного» вместо буквы собеседника.
 class SavedAvatar extends StatelessWidget {
   const SavedAvatar({super.key, this.size = 44});

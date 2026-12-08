@@ -315,6 +315,10 @@ impl Core {
             self.emit("presence", json!({"login": login, "online": !devs.is_empty()}));
         } else if user == self.acct()?.user_id {
             self.emit("devices", json!({}));
+            // Своё устройство пришло или ушло — «скачается, когда … будет в сети» в Избранном.
+            for d in devs.iter().chain(was.iter()) {
+                self.saved_touch(d);
+            }
         }
         Ok(())
     }

@@ -10,7 +10,7 @@
 //! netlyro-peer run --server HOST:PORT --data КАТАЛОГ --password ПАРОЛЬ --peer ЛОГИН [--download КАТАЛОГ]
 //!     [--send-messages N [--tag МЕТКА]] [--expect-messages N [--expect-tag МЕТКА]]
 //!     [--expect-own N --own-tag МЕТКА] [--send-file ПУТЬ] [--expect-file] [--notes N]
-//!     [--saved-file ПУТЬ] [--avatar ФАЙЛ] [--expect-peer-avatar]
+//!     [--saved-file ПУТЬ [--saved-delay СЕКУНДЫ]] [--expect-saved-files N] [--avatar ФАЙЛ] [--expect-peer-avatar]
 //!     [--approve-qr ФАЙЛ --approve-code ФАЙЛ] [--stop-file ФАЙЛ]
 //!     [--call СЕКУНДЫ] [--answer-calls | --decline-calls] [--expect-calls N [--expect-call-result ИТОГ]]
 //!     [--bind IP] [--relay-only] [--timeout СЕКУНДЫ] [--report ФАЙЛ.json]
@@ -143,6 +143,8 @@ async fn real_main() -> Result<i32, String> {
                 expect_file: a.get("expect-file").is_some(),
                 notes: a.num("notes", 0)? as u32,
                 saved_file: a.path("saved-file"),
+                saved_delay: Duration::from_secs(a.num("saved-delay", 0)?),
+                expect_saved_files: a.num("expect-saved-files", 0)? as u32,
                 avatar: a.path("avatar"),
                 expect_peer_avatar: a.get("expect-peer-avatar").is_some(),
                 approve_qr: a.path("approve-qr"),

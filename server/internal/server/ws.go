@@ -44,6 +44,7 @@ type inMsg struct {
 	Proto       int             `json:"proto,omitempty"`
 	LinkID      string          `json:"link_id,omitempty"`
 	Secret      string          `json:"secret,omitempty"`
+	Seen        int             `json:"seen,omitempty"`
 	To          string          `json:"to,omitempty"`
 	Data        string          `json:"data,omitempty"`
 	User        string          `json:"user,omitempty"`
@@ -235,12 +236,22 @@ func (c *Client) authenticate(m *inMsg) bool {
 		}
 		return true
 	case "link.auth":
-		l := s.hub.attachLink(c, m.LinkID, m.Secret)
+		// seen — сколько сообщений доверенного устройства новое уже получило (при переподключении).
+		l, old, backlog, done := s.hub.attachLink(c, m.LinkID, m.Secret, m.Seen)
 		if l == nil {
 			c.fail(m.ID, ErrCodeUnauthorized, "запрос на добавление устройства не найден или истёк")
 			return false
 		}
+		if old != nil && old != c {
+			old.kick("replaced")
+		}
 		c.reply(m.ID, map[string]any{"link_id": l.ID})
+		for _, b := range backlog {
+			c.sendJSON(b)
+		}
+		if done {
+			c.kick("link_done")
+		}
 		return true
 	}
 	c.fail(m.ID, ErrCodeUnauthorized, "нужен вход")
@@ -257,6 +268,8 @@ func (c *Client) dispatch(m *inMsg) {
 			c.reply(m.ID, nil)
 		case "link.relay":
 			c.linkRelayFromNew(m, link)
+		case "link.cancel":
+			c.linkCancel(m, link)
 		default:
 			c.fail(m.ID, ErrCodeForbidden, "устройство ещё не подтверждено")
 		}
@@ -299,6 +312,8 @@ func (c *Client) dispatch(m *inMsg) {
 		c.passwordChange(m)
 	case "link.relay":
 		c.linkRelayFromTrusted(m)
+	case "link.sync":
+		c.linkSync(m)
 	case "link.approve":
 		c.linkApprove(m)
 	case "link.reject":
@@ -634,41 +649,80 @@ func (c *Client) passwordChange(m *inMsg) {
 
 // ---------- добавление устройства ----------
 
-// linkRelayFromNew — сообщение сопряжения от нового устройства доверенному.
+// linkRelayFromNew — сообщение сопряжения от нового устройства доверенному. Если доверенное
+// устройство не на связи, оно получит сообщение, когда вернётся (link.sync).
 func (c *Client) linkRelayFromNew(m *inMsg, l *Link) {
 	if l == nil || len(m.Data) == 0 || len(m.Data) > maxLinkData {
 		c.fail(m.ID, ErrCodeBadRequest, "неверное сообщение")
 		return
 	}
-	targets := c.srv.hub.linkTargets(l)
-	if len(targets) == 0 {
-		c.fail(m.ID, ErrCodeOffline, "нет доверенных устройств в сети")
+	targets, msg, err := c.srv.hub.relayToTrusted(l, m.Data)
+	if err != nil {
+		c.failLink(m.ID, err)
 		return
 	}
-	msg := map[string]any{"t": "link.relay", "link_id": l.ID, "data": m.Data}
 	for _, t := range targets {
 		t.sendJSON(msg)
 	}
 	c.reply(m.ID, nil)
 }
 
-// linkRelayFromTrusted — сообщение сопряжения от доверенного устройства новому.
+// failLink — ошибка пересылки сопряжения: запроса уже нет или он занят другим устройством.
+func (c *Client) failLink(id json.RawMessage, err error) {
+	if errors.Is(err, errLinkGone) {
+		c.fail(id, ErrCodeNotFound, err.Error())
+		return
+	}
+	c.fail(id, ErrCodeConflict, err.Error())
+}
+
+// linkCancel — новое устройство отменило привязку: запрос удаляется сразу.
+func (c *Client) linkCancel(m *inMsg, l *Link) {
+	if l != nil {
+		if _, ok := c.srv.hub.removeLink(l); ok {
+			c.srv.hub.sendToUser(l.UserID, map[string]any{"t": "link.cancelled", "link_id": l.ID}, "")
+		}
+	}
+	c.reply(m.ID, nil)
+	c.kick("link_cancelled")
+}
+
+// linkRelayFromTrusted — сообщение сопряжения от доверенного устройства новому. Если новое
+// устройство ненадолго отключилось, оно получит сообщение, когда подключится снова.
 func (c *Client) linkRelayFromTrusted(m *inMsg) {
 	l := c.srv.hub.getLink(m.LinkID, c.userID)
-	if l == nil || l.conn == nil {
-		c.fail(m.ID, ErrCodeNotFound, "новое устройство не на связи")
+	if l == nil {
+		c.fail(m.ID, ErrCodeNotFound, "запрос не найден или истёк")
 		return
 	}
 	if len(m.Data) == 0 || len(m.Data) > maxLinkData {
 		c.fail(m.ID, ErrCodeBadRequest, "неверное сообщение")
 		return
 	}
-	if !c.srv.hub.claimPeer(l, c) {
-		c.fail(m.ID, ErrCodeConflict, "сопряжение уже ведёт другое устройство")
+	conn, msg, err := c.srv.hub.relayToNew(l, c.deviceID, m.Data)
+	if err != nil {
+		c.failLink(m.ID, err)
 		return
 	}
-	l.conn.sendJSON(map[string]any{"t": "link.relay", "data": m.Data})
+	if conn != nil && msg != nil {
+		conn.sendJSON(msg)
+	}
 	c.reply(m.ID, nil)
+}
+
+// linkSync — доверенное устройство переподключилось посреди сопряжения: дослать сообщения нового
+// устройства после seen-го.
+func (c *Client) linkSync(m *inMsg) {
+	l := c.srv.hub.getLink(m.LinkID, c.userID)
+	if l == nil {
+		c.fail(m.ID, ErrCodeNotFound, "запрос не найден или истёк")
+		return
+	}
+	backlog := c.srv.hub.linkBacklog(l, c.deviceID, m.Seen)
+	c.reply(m.ID, map[string]any{"count": len(backlog)})
+	for _, b := range backlog {
+		c.sendJSON(b)
+	}
 }
 
 // linkApprove — доверенное устройство подтверждает новое: присылает подписанный список,
@@ -678,10 +732,6 @@ func (c *Client) linkApprove(m *inMsg) {
 	l := s.hub.getLink(m.LinkID, c.userID)
 	if l == nil {
 		c.fail(m.ID, ErrCodeNotFound, "запрос не найден или истёк")
-		return
-	}
-	if l.conn == nil {
-		c.fail(m.ID, ErrCodeOffline, "новое устройство не на связи")
 		return
 	}
 	u, err := s.store.UserByID(c.userID)
@@ -704,10 +754,12 @@ func (c *Client) linkApprove(m *inMsg) {
 		c.fail(m.ID, ErrCodeInternal, "ошибка сервера")
 		return
 	}
-	if s.hub.removeLink(l) {
-		l.conn.sendJSON(map[string]any{"t": "link.approved", "token": token, "device_id": l.Device.ID,
-			"user": map[string]any{"id": u.PublicID, "login": u.Login}})
-		l.conn.kick("link_done")
+	// Новое устройство могло ненадолго отключиться: тогда одобрение ждёт его в запросе.
+	approved := map[string]any{"t": "link.approved", "token": token, "device_id": l.Device.ID,
+		"user": map[string]any{"id": u.PublicID, "login": u.Login}}
+	if conn, ok := s.hub.approveLink(l, approved); ok && conn != nil {
+		conn.sendJSON(approved)
+		conn.kick("link_done")
 	}
 	c.reply(m.ID, map[string]any{"list_version": dl.Version})
 	s.hub.sendToUser(u.ID, map[string]any{"t": "link.cancelled", "link_id": l.ID}, c.deviceID)
@@ -720,10 +772,10 @@ func (c *Client) linkReject(m *inMsg) {
 		c.fail(m.ID, ErrCodeNotFound, "запрос не найден или истёк")
 		return
 	}
-	if c.srv.hub.removeLink(l) {
-		if l.conn != nil {
-			l.conn.sendJSON(map[string]any{"t": "link.rejected"})
-			l.conn.kick("link_rejected")
+	if conn, ok := c.srv.hub.removeLink(l); ok {
+		if conn != nil {
+			conn.sendJSON(map[string]any{"t": "link.rejected"})
+			conn.kick("link_rejected")
 		}
 		c.srv.hub.sendToUser(c.userID, map[string]any{"t": "link.cancelled", "link_id": l.ID}, c.deviceID)
 	}
