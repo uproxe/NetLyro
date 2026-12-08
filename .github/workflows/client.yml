@@ -817,8 +817,9 @@ jobs:
             set -e
             test -x /app/netlyro/netlyro
             test -e /app/lib/libayatana-appindicator3.so.1
-            # libdartjni.so нужна только на Android
-            if ldd /app/netlyro/netlyro $(find /app/netlyro/lib -name "*.so" ! -name libdartjni.so) | grep "not found"; then
+            # программа (модули Flutter находят libflutter_linux_gtk.so через неё), движок, WebRTC и значок в трее
+            if ldd /app/netlyro/netlyro /app/netlyro/lib/libnetlyro_ffi.so /app/netlyro/lib/libwebrtc.so \
+                 /app/lib/libayatana-appindicator3.so.1 | grep "not found"; then
               exit 1
             fi
             echo "в среде GNOME все библиотеки найдены, библиотека значка в трее на месте"'
