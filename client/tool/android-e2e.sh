@@ -15,7 +15,7 @@ adb shell getprop ro.product.cpu.abi
     sleep 1
   done
   exec "$NL/netlyro-peer" run --server "$IP:8443" --fp "$FP" --data "$NL/alice" --password 'пароль-испытания' \
-    --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --send-file "$NL/file.bin" \
+    --peer bob --send-messages 2 --tag 'от alice' --expect-messages 3 --expect-files-in 1 --send-file "$NL/file.bin" \
     --download "$NL/alice-dl" --timeout 600 --report "$NL/alice.json" > "$NL/alice.out" 2> "$NL/alice.log"
 ) &
 PEER=$!

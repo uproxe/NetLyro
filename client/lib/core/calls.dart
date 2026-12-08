@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show Helper;
 
 import 'bridge.dart';
+import 'desktop.dart';
 import 'platform.dart';
 import 'ringer.dart';
 
@@ -101,6 +102,11 @@ class Calls extends ChangeNotifier {
             }
           } else {
             Ringer.ring();
+            // Windows: окно могло быть свёрнуто в трей — показать его и уведомить.
+            if (Desktop.supported) {
+              Desktop.show();
+              Desktop.notify('Входящий звонок', nameOf(c), chat: '${c['peer'] ?? ''}');
+            }
           }
         case 'ringing':
           Ringer.ringback();

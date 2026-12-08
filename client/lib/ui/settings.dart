@@ -12,6 +12,7 @@ import '../core/audio.dart';
 import '../core/avatars.dart';
 import '../core/background.dart';
 import '../core/bridge.dart';
+import '../core/desktop.dart';
 import '../core/platform.dart';
 import 'audio_devices.dart';
 import 'common.dart';
@@ -83,11 +84,18 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
   Map<String, bool> perms = {};
   /// Место, занятое на этом устройстве (`storage.info`).
   Map<String, dynamic> storage = {};
+  /// Windows: NetLyro запускается вместе с системой.
+  bool autostart = false;
 
   @override
   void initState() {
     super.initState();
     _load();
+    if (Desktop.supported) {
+      Desktop.autostart().then((v) {
+        if (mounted) setState(() => autostart = v);
+      });
+    }
     listen('state', (_) => _load());
     listen('message', (v) {
       if (v['msg']?['chat'] == savedChat) _loadStorage();
@@ -177,6 +185,46 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
       ),
     ];
   }
+
+  /// Windows: трей, уведомления, запуск вместе с системой (core/desktop.dart).
+  List<Widget> _windowsSection() => [
+        const SectionTitle('Работа в фоне'),
+        SwitchListTile(
+          secondary: const Icon(Icons.close_fullscreen),
+          title: const Text('Сворачивать в трей при закрытии'),
+          subtitle: Text(Desktop.closeToTray
+              ? 'Крестик прячет окно, а NetLyro остаётся на связи: сообщения и звонки приходят. Открыть — значком '
+                  'возле часов; выйти совсем — правой кнопкой по значку → «Выйти»'
+              : 'Крестик закрывает NetLyro — сообщения и звонки придут, только когда вы его откроете'),
+          value: Desktop.closeToTray,
+          onChanged: (v) async {
+            await Desktop.setCloseToTray(v);
+            if (mounted) setState(() {});
+          },
+        ),
+        SwitchListTile(
+          secondary: const Icon(Icons.notifications_outlined),
+          title: const Text('Уведомления'),
+          subtitle: const Text('Когда окно свёрнуто или не в фокусе — от кого сообщение или звонок (без текста)'),
+          value: Desktop.notifications,
+          onChanged: (v) async {
+            await Desktop.setNotifications(v);
+            if (mounted) setState(() {});
+          },
+        ),
+        SwitchListTile(
+          secondary: const Icon(Icons.power_settings_new),
+          title: const Text('Запускать вместе с Windows'),
+          subtitle: const Text('NetLyro стартует свёрнутым в трей и сразу на связи'),
+          value: autostart,
+          onChanged: (v) async {
+            final ok = await Desktop.setAutostart(v);
+            if (!ok) toast('Не получилось изменить автозапуск');
+            final now = await Desktop.autostart();
+            if (mounted) setState(() => autostart = now);
+          },
+        ),
+      ];
 
   /// Звук звонков: устройства и (на Android) чем подавлять эхо.
   List<Widget> _audioSection() => [
@@ -464,6 +512,7 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
             ),
             if (Platform.isAndroid) ..._androidSection(),
             if (Platform.isIOS) ..._iosSection(),
+            if (Desktop.supported) ..._windowsSection(),
             ..._audioSection(),
             const SectionTitle('Файлы'),
             ListTile(

@@ -9,7 +9,9 @@ import 'package:flutter/material.dart';
 import '../core/background.dart';
 import '../core/bridge.dart';
 import '../core/calls.dart';
+import '../core/desktop.dart';
 import '../core/platform.dart';
+import 'chat.dart';
 import 'chats.dart';
 import 'common.dart';
 import 'contacts.dart';
@@ -63,6 +65,11 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
     if (Platform.isAndroid) androidServiceStart();
     // iPhone: работа в фоне и разрешение на уведомления.
     Background.start();
+    // Windows: щелчок по уведомлению открывает чат.
+    Desktop.onOpen = (chat) {
+      if (chat.isEmpty || chat == openChat || !mounted) return;
+      navKey.currentState?.push(MaterialPageRoute(builder: (_) => ChatScreen(login: chat, name: chat)));
+    };
     listen('state', (v) => AppState.I.set(v));
     // Своё фото сменили здесь или на другом своём устройстве.
     listen('avatar', (v) {
@@ -105,11 +112,21 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
           : 'Файл «${v['name']}» не отправлен: ${v['message']}');
     });
     listen('edit.rejected', (_) => toast('Собеседник уже прочитал сообщение — изменить нельзя.'));
-    listen('incoming', (v) {
+    listen('incoming', (v) async {
       final m = (v['msg'] as Map?) ?? {};
       if (isPhone && !Calls.I.foreground) {
         // Пропущенный звонок телефон покажет сам (уведомление «пропущенный»).
         if (m['kind'] != 'call') phoneMessageNotify('${v['chat']}', '${v['chat']}');
+        return;
+      }
+      // Windows: окно в трее, свёрнуто или под другими — уведомление (без текста, только от кого).
+      if (Desktop.supported && !await Desktop.active()) {
+        final what = switch (m['kind']) {
+          'file' => 'Файл',
+          'call' => 'Пропущенный звонок',
+          _ => 'Новое сообщение',
+        };
+        await Desktop.notify('${v['chat']}', what, chat: '${v['chat']}');
         return;
       }
       if (v['chat'] == openChat) return;

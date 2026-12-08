@@ -9,6 +9,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:image/image.dart' as img;
@@ -135,6 +137,30 @@ void main() {
     final path = '${done['file']['path']}';
     expect(await sha256(path), expectSha, reason: 'SHA-256 принятого файла');
 
+    // Файл от приложения: канал файла открывает само приложение, когда соединение уже есть. В 1.4.0 libwebrtc
+    // успевал открыть такой канал раньше, чем flutter_webrtc подписывался на его события, — файлы с телефона и
+    // компьютера не уходили. Собеседник принимает файл и проверяет SHA-256, приложение видит «доставлен».
+    final rnd = Random(7);
+    final bytes = Uint8List(3 * 1024 * 1024);
+    for (var i = 0; i < bytes.length; i++) {
+      bytes[i] = rnd.nextInt(256);
+    }
+    final out = File('${Directory.systemTemp.path}/netlyro-e2e-from-app.bin');
+    await out.writeAsBytes(bytes, flush: true);
+    final t2 = DateTime.now();
+    await e.req('files.send', {'chat': 'alice', 'path': out.path});
+    await waitFor('файл приложения доставлен', () async {
+      final m = (await msgs()).where((m) => m['kind'] == 'file' && m['outgoing'] == true).toList();
+      if (m.isEmpty) return null;
+      final f = m.last['file'];
+      if (['failed', 'cancelled', 'rejected'].contains(f['state'])) {
+        throw StateError('файл приложения: ${f['state']} ${f['error']}');
+      }
+      return f['state'] == 'done' ? m.last : null;
+    }, limit: const Duration(seconds: 120));
+    final sentSecs = DateTime.now().difference(t2).inMilliseconds / 1000;
+    step('файл 3 МБ от приложения доставлен за $sentSecs с');
+
     final incoming = await waitFor('2 сообщения от alice', () async {
       final m = (await msgs()).where((m) => m['kind'] == 'text' && m['outgoing'] == false).toList();
       return m.length >= 2 ? m : null;
@@ -196,6 +222,7 @@ void main() {
       'file_mb': size / 1048576,
       'file_seconds': secs,
       'mbit_s': size * 8 / 1e6 / secs,
+      'sent_file_seconds': sentSecs,
       'received_messages': incoming.length,
       'delivered_messages': delivered.length,
       'notes': notes.length,
