@@ -6,6 +6,10 @@ runtime: org.gnome.Platform
 runtime-version: '@GNOME@'
 sdk: org.gnome.Sdk
 command: netlyro
+# Библиотеки модулей — в /app/lib: CMake новых сред GNOME иначе кладёт их в /app/lib64, где их не находят ни
+# pkg-config при сборке, ни загрузчик в песочнице.
+build-options:
+  libdir: /app/lib
 finish-args:
   # окно (Wayland или X11) и видеокарта
   - --share=ipc
