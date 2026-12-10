@@ -14,6 +14,7 @@ import '../core/desktop.dart';
 import '../core/platform.dart';
 import 'common.dart';
 import 'contacts.dart';
+import 'drop_hint.dart';
 import 'home.dart' show AppState;
 
 const _imageExt = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'};
@@ -377,7 +378,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
         ValueListenableBuilder<bool>(
           valueListenable: Desktop.dragging,
           builder: (context, drag, _) => drag && _onTop
-              ? _DropHint(to: saved ? null : '${contact['name'] ?? widget.name}')
+              ? DropHint(to: saved ? null : '${contact['name'] ?? widget.name}')
               : const SizedBox.shrink(),
         ),
     ]));
@@ -600,46 +601,6 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
               onPressed: _send,
             ),
           ]),
-        ),
-      ),
-    );
-  }
-}
-
-/// «Отпустите, чтобы отправить»: поверх чата, пока над окном держат файлы. Щелчков не перехватывает.
-class _DropHint extends StatelessWidget {
-  const _DropHint({required this.to});
-
-  /// Кому (имя собеседника); null — в Избранное.
-  final String? to;
-
-  @override
-  Widget build(BuildContext context) {
-    return Positioned.fill(
-      child: IgnorePointer(
-        child: ColoredBox(
-          color: brandBg.withValues(alpha: 0.82),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: brandAccent, width: 2),
-                color: brandAccent.withValues(alpha: 0.06),
-              ),
-              child: Center(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  const Icon(Icons.file_upload_outlined, size: 56, color: brandAccent),
-                  const SizedBox(height: 14),
-                  const Text('Отпустите, чтобы отправить',
-                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: Colors.white)),
-                  const SizedBox(height: 6),
-                  Text(to == null ? 'файлы попадут в Избранное' : 'файлы для $to',
-                      textAlign: TextAlign.center, style: const TextStyle(color: brandMuted)),
-                ]),
-              ),
-            ),
-          ),
         ),
       ),
     );
