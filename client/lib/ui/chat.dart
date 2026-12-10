@@ -1,14 +1,16 @@
-// Переписка с собеседником: сообщения, смайлики, файлы, правка и удаление. Тот же экран — для «Избранного»
-// (заметки для себя: без звонков, файлов и отметок о доставке).
+// Переписка с собеседником: сообщения, смайлики, файлы (скрепка или перетаскиванием в окно на компьютере),
+// правка и удаление. Тот же экран — для «Избранного» (заметки и файлы для себя: без звонков и отметок о доставке).
+
+import 'dart:io';
 
 import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' as foundation;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/bridge.dart';
 import '../core/calls.dart';
+import '../core/desktop.dart';
 import '../core/platform.dart';
 import 'common.dart';
 import 'contacts.dart';
@@ -49,6 +51,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    Desktop.addDropTarget(_onDrop);
     openChat = login;
     Engine.I.req('chat.open', {'chat': login, 'open': true}).catchError((_) => null);
     _loadContact();
@@ -93,6 +96,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    Desktop.removeDropTarget(_onDrop);
     if (openChat == login) openChat = null;
     Engine.I.req('chat.open', {'chat': login, 'open': false}).catchError((_) => null);
     markRead.cancel();
@@ -205,11 +209,38 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
   }
 
   Future<void> _attach() async {
-    final files = await FilePicker.pickFiles(dialogTitle: saved ? 'Файл в Избранное' : 'Файл для ${widget.name}');
+    final files = await pickFilesOrToast(title: saved ? 'Файл в Избранное' : 'Файл для ${widget.name}');
+    final paths = <String>[];
     for (final f in files) {
       final p = f.path;
       if (p == null) {
         toast('Не удалось прочитать «${f.name}».');
+      } else {
+        paths.add(p);
+      }
+    }
+    await _sendFiles(paths);
+  }
+
+  /// Экран чата сейчас на виду (не под другим экраном или окном).
+  bool get _onTop => mounted && (ModalRoute.of(context)?.isCurrent ?? false);
+
+  /// Файлы, брошенные в окно (компьютер), — в этот чат, если он на виду.
+  bool _onDrop(List<String> paths) {
+    if (!_onTop) return false;
+    _sendFiles(paths);
+    return true;
+  }
+
+  Future<void> _sendFiles(List<String> paths) async {
+    for (final p in paths) {
+      final name = p.split(Platform.pathSeparator).last;
+      if (FileSystemEntity.isDirectorySync(p)) {
+        toast('«$name» — папка. Отправить можно только файлы (папку — архивом).');
+        continue;
+      }
+      if (!File(p).existsSync()) {
+        toast('Нет доступа к «$name». Выберите файл скрепкой.');
         continue;
       }
       await guard(() => Engine.I.req('files.send', {'chat': login, 'path': p}));
@@ -339,8 +370,21 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
         : online
             ? 'в сети'
             : 'не в сети — сообщения уйдут, когда появится';
-    // Тот же фон с узором, что и у списка чатов.
-    return PatternBackground(child: Scaffold(
+    // Тот же фон с узором, что и у списка чатов; сверху — подсказка, когда в окно тащат файлы.
+    return PatternBackground(child: Stack(fit: StackFit.expand, children: [
+      _scaffold(sub, online),
+      if (Desktop.supported)
+        ValueListenableBuilder<bool>(
+          valueListenable: Desktop.dragging,
+          builder: (context, drag, _) => drag && _onTop
+              ? _DropHint(to: saved ? null : '${contact['name'] ?? widget.name}')
+              : const SizedBox.shrink(),
+        ),
+    ]));
+  }
+
+  Widget _scaffold(String sub, bool online) {
+    return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: saved ? _savedBar() : AppBar(
         titleSpacing: 0,
@@ -468,7 +512,7 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
             ),
           ),
       ]),
-    ));
+    );
   }
 
   /// Заголовок «Избранного»: без собеседника, звонка и состояния связи.
@@ -556,6 +600,46 @@ class _ChatScreenState extends State<ChatScreen> with EngineEvents, WidgetsBindi
               onPressed: _send,
             ),
           ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// «Отпустите, чтобы отправить»: поверх чата, пока над окном держат файлы. Щелчков не перехватывает.
+class _DropHint extends StatelessWidget {
+  const _DropHint({required this.to});
+
+  /// Кому (имя собеседника); null — в Избранное.
+  final String? to;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: ColoredBox(
+          color: brandBg.withValues(alpha: 0.82),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: brandAccent, width: 2),
+                color: brandAccent.withValues(alpha: 0.06),
+              ),
+              child: Center(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.file_upload_outlined, size: 56, color: brandAccent),
+                  const SizedBox(height: 14),
+                  const Text('Отпустите, чтобы отправить',
+                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: Colors.white)),
+                  const SizedBox(height: 6),
+                  Text(to == null ? 'файлы попадут в Избранное' : 'файлы для $to',
+                      textAlign: TextAlign.center, style: const TextStyle(color: brandMuted)),
+                ]),
+              ),
+            ),
+          ),
         ),
       ),
     );

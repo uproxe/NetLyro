@@ -1,7 +1,7 @@
 // NetLyro на Linux: значок в трее (StatusNotifierItem через libayatana-appindicator3 или libappindicator3 —
 // загружается, только если она есть в системе), «крестик — свернуть в трей», уведомления
 // (org.freedesktop.Notifications по D-Bus), одна копия программы, запуск свёрнутым (--minimized, для
-// автозапуска). Подключается в runner/my_application.cc (tool/prepare.py); канал с приложением —
+// автозапуска), файлы, перетащенные в окно. Подключается в runner/my_application.cc (tool/prepare.py); канал с приложением —
 // netlyro/desktop (lib/core/desktop.dart).
 //
 // Без области значков (GNOME без расширения AppIndicator, игровой режим Steam Deck) или без библиотеки
@@ -44,6 +44,8 @@ struct State {
   std::string label_quit = "Quit";
   // Номер уведомления → чат (открыть по щелчку).
   std::map<guint32, std::string> notes;
+  // Над окном держат файлы (приложение показывает подсказку).
+  bool dragging = false;
 };
 
 inline State& S() {
@@ -310,7 +312,81 @@ inline void OnCall(FlMethodChannel* channel, FlMethodCall* call, gpointer data) 
   fl_method_call_respond(call, response, nullptr);
 }
 
-// Окно создано: крестик, уведомления, канал с приложением.
+// ----- файлы, перетащенные в окно -----
+
+inline void Emit(const char* method, FlValue* args) {
+  State& s = S();
+  if (s.channel != nullptr) {
+    fl_method_channel_invoke_method(s.channel, method, args, nullptr, nullptr, nullptr);
+  }
+}
+
+// Над окном файлы (другие данные сюда не доходят: GTK отвечает «нельзя» сам).
+inline gboolean OnDragMotion(GtkWidget* widget, GdkDragContext* context, gint x, gint y, guint time,
+                             gpointer data) {
+  State& s = S();
+  if (!s.dragging) {
+    s.dragging = true;
+    Emit("dragEnter", nullptr);
+  }
+  return TRUE;
+}
+
+// Увели мимо окна (GTK зовёт это и перед тем, как файлы бросили).
+inline void OnDragLeave(GtkWidget* widget, GdkDragContext* context, guint time, gpointer data) {
+  State& s = S();
+  if (s.dragging) {
+    s.dragging = false;
+    Emit("dragLeave", nullptr);
+  }
+}
+
+// Файлы бросили: список путей. В Flatpak это пути портала документов (/run/user/…/doc/…) — по ним файлы
+// доступны программе из песочницы.
+inline void OnDragData(GtkWidget* widget, GdkDragContext* context, gint x, gint y, GtkSelectionData* selection,
+                       guint info, guint time, gpointer data) {
+  S().dragging = false;
+  FlValue* paths = fl_value_new_list();
+  gchar** uris = gtk_selection_data_get_uris(selection);
+  if (uris != nullptr) {
+    for (gchar** u = uris; *u != nullptr; ++u) {
+      gchar* path = g_filename_from_uri(*u, nullptr, nullptr);
+      if (path == nullptr) {
+        continue;
+      }
+      gchar* text = g_filename_to_utf8(path, -1, nullptr, nullptr, nullptr);
+      if (text != nullptr) {
+        fl_value_append_take(paths, fl_value_new_string(text));
+        g_free(text);
+      }
+      g_free(path);
+    }
+    g_strfreev(uris);
+  }
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "paths", paths);
+  Emit("drop", args);
+}
+
+inline void DropTarget(GtkWidget* widget) {
+  GtkTargetList* targets = gtk_target_list_new(nullptr, 0);
+  // Flatpak: сначала — передача через портал (файлы из домашней папки иначе не видны песочнице).
+  if (g_file_test("/.flatpak-info", G_FILE_TEST_EXISTS)) {
+    gtk_target_list_add(targets, gdk_atom_intern_static_string("application/vnd.portal.filetransfer"), 0, 0);
+    gtk_target_list_add(targets, gdk_atom_intern_static_string("application/vnd.portal.files"), 0, 0);
+  }
+  gtk_target_list_add_uri_targets(targets, 0);
+  // Только «копировать»: при «переместить» программа-источник удалила бы свой файл.
+  gtk_drag_dest_set(widget, static_cast<GtkDestDefaults>(GTK_DEST_DEFAULT_MOTION | GTK_DEST_DEFAULT_DROP), nullptr, 0,
+                    GDK_ACTION_COPY);
+  gtk_drag_dest_set_target_list(widget, targets);
+  gtk_target_list_unref(targets);
+  g_signal_connect(widget, "drag-motion", G_CALLBACK(OnDragMotion), nullptr);
+  g_signal_connect(widget, "drag-leave", G_CALLBACK(OnDragLeave), nullptr);
+  g_signal_connect(widget, "drag-data-received", G_CALLBACK(OnDragData), nullptr);
+}
+
+// Окно создано: крестик, уведомления, канал с приложением, приём перетащенных файлов.
 inline void Attach(GtkWindow* window, FlView* view) {
   State& s = S();
   s.window = window;
@@ -326,6 +402,7 @@ inline void Attach(GtkWindow* window, FlView* view) {
   s.channel = fl_method_channel_new(fl_engine_get_binary_messenger(engine), "netlyro/desktop",
                                     FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(s.channel, OnCall, nullptr, nullptr);
+  DropTarget(GTK_WIDGET(view));
 }
 
 // Программу запустили снова, пока она работает (например, свёрнута в трей): показать окно.

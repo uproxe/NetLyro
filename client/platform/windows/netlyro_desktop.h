@@ -1,5 +1,6 @@
 ﻿// NetLyro на Windows (файл в UTF-8 с BOM — так его читает компилятор MSVC): значок в области уведомлений (трее), «крестик — свернуть в трей», уведомления о
-// сообщениях и звонках, одна запущенная копия программы, запуск свёрнутым (--minimized, для автозапуска).
+// сообщениях и звонках, одна запущенная копия программы, запуск свёрнутым (--minimized, для автозапуска),
+// файлы, перетащенные в окно (OLE drag and drop).
 //
 // Подключается в runner/flutter_window.cpp и runner/main.cpp (tool/prepare.py). С приложением говорит по
 // каналу netlyro/desktop (lib/core/desktop.dart). Подписи меню приходят из приложения в UTF-8 — в исходнике
@@ -7,6 +8,7 @@
 #pragma once
 
 #include <windows.h>
+#include <ole2.h>
 #include <shellapi.h>
 
 #include <flutter/binary_messenger.h>
@@ -18,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "resource.h"
 
@@ -50,6 +53,9 @@ struct State {
   HICON small_icon = nullptr;
   HICON large_icon = nullptr;
   std::unique_ptr<flutter::MethodChannel<EncodableValue>> channel;
+  // Приём перетащенных файлов: окно Flutter (или главное окно) и обработчик OLE.
+  HWND drop_hwnd = nullptr;
+  IDropTarget* drop = nullptr;
 };
 
 inline State& S() {
@@ -194,6 +200,8 @@ inline void Menu() {
   }
 }
 
+inline void DropRevoke();
+
 // Сообщения окна — раньше Flutter: крестик, значок в трее, просьба второй копии показать окно.
 inline std::optional<LRESULT> Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   State& s = S();
@@ -244,6 +252,7 @@ inline std::optional<LRESULT> Handle(HWND hwnd, UINT message, WPARAM wparam, LPA
       break;
     case WM_DESTROY:
       TrayRemove();
+      DropRevoke();
       break;
     default:
       break;
@@ -275,8 +284,149 @@ inline bool Flag(const EncodableMap* args, const char* key) {
   return v != nullptr && *v;
 }
 
-// Окно создано: канал с приложением.
-inline void Attach(HWND hwnd, flutter::BinaryMessenger* messenger) {
+// ----- файлы, перетащенные в окно -----
+
+inline std::string Utf8(const std::wstring& w) {
+  if (w.empty()) {
+    return std::string();
+  }
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+  if (n <= 0) {
+    return std::string();
+  }
+  std::string s(static_cast<size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), &s[0], n, nullptr, nullptr);
+  return s;
+}
+
+inline void Emit(const char* method, std::unique_ptr<EncodableValue> args = nullptr) {
+  State& s = S();
+  if (s.channel) {
+    s.channel->InvokeMethod(method, std::move(args));
+  }
+}
+
+// Файлы из Проводника и других программ (формат CF_HDROP). Только «копировать»: при «переместить» источник
+// удалил бы свой файл.
+class FileDrop : public IDropTarget {
+ public:
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override {
+    if (object == nullptr) {
+      return E_POINTER;
+    }
+    if (IsEqualIID(riid, __uuidof(IUnknown)) || IsEqualIID(riid, __uuidof(IDropTarget))) {
+      *object = static_cast<IDropTarget*>(this);
+      AddRef();
+      return S_OK;
+    }
+    *object = nullptr;
+    return E_NOINTERFACE;
+  }
+
+  ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs_)); }
+
+  ULONG STDMETHODCALLTYPE Release() override {
+    const LONG left = InterlockedDecrement(&refs_);
+    if (left == 0) {
+      delete this;
+    }
+    return static_cast<ULONG>(left);
+  }
+
+  HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD, POINTL, DWORD* effect) override {
+    FORMATETC format = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    files_ = data != nullptr && data->QueryGetData(&format) == S_OK;
+    *effect = files_ ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    if (files_) {
+      Emit("dragEnter");
+    }
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD* effect) override {
+    *effect = files_ ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE DragLeave() override {
+    if (files_) {
+      Emit("dragLeave");
+    }
+    files_ = false;
+    return S_OK;
+  }
+
+  HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD, POINTL, DWORD* effect) override {
+    const bool files = files_;
+    files_ = false;
+    *effect = DROPEFFECT_NONE;
+    FORMATETC format = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium = {};
+    if (!files || data == nullptr || FAILED(data->GetData(&format, &medium))) {
+      Emit("dragLeave");
+      return S_OK;
+    }
+    flutter::EncodableList paths;
+    HDROP drop = static_cast<HDROP>(GlobalLock(medium.hGlobal));
+    if (drop != nullptr) {
+      const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+      for (UINT i = 0; i < count; ++i) {
+        const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+        if (length == 0) {
+          continue;
+        }
+        std::wstring path(static_cast<size_t>(length) + 1, L'\0');
+        const UINT got = DragQueryFileW(drop, i, &path[0], length + 1);
+        path.resize(got);
+        if (!path.empty()) {
+          paths.push_back(EncodableValue(Utf8(path)));
+        }
+      }
+      GlobalUnlock(medium.hGlobal);
+    }
+    ReleaseStgMedium(&medium);
+    *effect = DROPEFFECT_COPY;
+    Emit("drop", std::make_unique<EncodableValue>(EncodableMap{
+                     {EncodableValue("paths"), EncodableValue(paths)},
+                 }));
+    return S_OK;
+  }
+
+ private:
+  LONG refs_ = 1;
+  bool files_ = false;
+};
+
+// Принимать файлы окном Flutter (оно занимает всё окно); не вышло — главным окном.
+inline void DropRegister(HWND hwnd, HWND view) {
+  State& s = S();
+  if (FAILED(OleInitialize(nullptr))) {
+    return;
+  }
+  FileDrop* target = new FileDrop();
+  for (HWND w : {view, hwnd}) {
+    if (w != nullptr && SUCCEEDED(RegisterDragDrop(w, target))) {
+      s.drop_hwnd = w;
+      s.drop = target;
+      return;
+    }
+  }
+  target->Release();
+}
+
+inline void DropRevoke() {
+  State& s = S();
+  if (s.drop == nullptr) {
+    return;
+  }
+  RevokeDragDrop(s.drop_hwnd);
+  s.drop->Release();
+  s.drop = nullptr;
+  s.drop_hwnd = nullptr;
+}
+
+// Окно создано: канал с приложением, приём перетащенных файлов.
+inline void Attach(HWND hwnd, HWND view, flutter::BinaryMessenger* messenger) {
   State& s = S();
   s.hwnd = hwnd;
   TaskbarCreatedMessage();
@@ -319,6 +469,7 @@ inline void Attach(HWND hwnd, flutter::BinaryMessenger* messenger) {
           result->NotImplemented();
         }
       });
+  DropRegister(hwnd, view);
 }
 
 // Запуск свёрнутым в трей (автозапуск вместе с Windows).

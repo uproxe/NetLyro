@@ -346,7 +346,7 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
   }
 
   Future<void> _pickAvatar() async {
-    final files = await FilePicker.pickFiles(dialogTitle: 'Фото профиля', type: FileType.image);
+    final files = await pickFilesOrToast(title: 'Фото профиля', type: FileType.image);
     if (files.isEmpty) return;
     final p = files.first.path;
     if (p == null) {
@@ -458,9 +458,9 @@ class _SettingsPageState extends State<SettingsPage> with EngineEvents, WidgetsB
   Map<String, dynamic> get cleanup => (settings['cleanup'] as Map?)?.cast<String, dynamic>() ?? {};
 
   Future<void> _pickFolder() async {
-    final u = await FilePicker.pickDirectory(dialogTitle: 'Папка для принятых файлов');
-    if (u == null || u.scheme != 'file') return;
-    await _set({'download_dir': u.toFilePath()});
+    final dir = await pickFolderOrToast(title: 'Папка для принятых файлов');
+    if (dir == null) return;
+    await _set({'download_dir': dir});
   }
 
   Future<void> _changePassword() => changePasswordDialog(context);

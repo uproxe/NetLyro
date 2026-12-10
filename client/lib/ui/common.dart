@@ -2,6 +2,7 @@
 
 import 'dart:async';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -61,6 +62,28 @@ Future<T?> guard<T>(Future<T> Function() f) async {
     return await f();
   } catch (e) {
     showError(e);
+    return null;
+  }
+}
+
+/// Окно выбора файлов системы. Если оно не открылось — подсказка, а не тишина (раньше на macOS скрепка
+/// молча ничего не делала).
+Future<List<PlatformFile>> pickFilesOrToast({required String title, FileType type = FileType.any}) async {
+  try {
+    return await FilePicker.pickFiles(dialogTitle: title, type: type);
+  } catch (e) {
+    toast('Не открылось окно выбора файла: ${e is PlatformException ? (e.message ?? e.code) : e}');
+    return const [];
+  }
+}
+
+/// Окно выбора папки (путь на компьютере); не открылось — подсказка.
+Future<String?> pickFolderOrToast({required String title}) async {
+  try {
+    final u = await FilePicker.pickDirectory(dialogTitle: title);
+    return u == null || u.scheme != 'file' ? null : u.toFilePath();
+  } catch (e) {
+    toast('Не открылось окно выбора папки: ${e is PlatformException ? (e.message ?? e.code) : e}');
     return null;
   }
 }

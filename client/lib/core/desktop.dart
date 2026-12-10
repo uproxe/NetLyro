@@ -1,11 +1,12 @@
 // Компьютер: значок в трее (Windows, Linux) или в строке меню (macOS), «крестик — свернуть» (NetLyro остаётся на
-// связи), уведомления о сообщениях и звонках, запуск при входе в систему. Окно, значок и уведомления — в
+// связи), уведомления о сообщениях и звонках, запуск при входе в систему, файлы, перетащенные в окно. Окно, значок и уведомления — в
 // platform/windows/netlyro_desktop.h, platform/linux/netlyro_desktop.h и platform/macos/MainFlutterWindow.swift;
 // канал netlyro/desktop. Настройки свои у каждого устройства — файл desktop.json рядом с базой.
 
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'desktop_entry.dart';
@@ -33,6 +34,28 @@ class Desktop {
   /// Щелчок по уведомлению: открыть этот чат.
   static void Function(String chat)? onOpen;
 
+  /// Над окном держат перетаскиваемые файлы (чат показывает «Отпустите, чтобы отправить»).
+  static final dragging = ValueNotifier<bool>(false);
+
+  /// Кто принимает брошенные в окно файлы: открытые чаты, последний — верхний экран. Обработчик возвращает
+  /// false, если его экран сейчас не на виду.
+  static final _dropTargets = <bool Function(List<String> paths)>[];
+
+  /// Файлы бросили, а чата на экране нет.
+  static void Function()? onDropNowhere;
+
+  static void addDropTarget(bool Function(List<String> paths) f) => _dropTargets.add(f);
+
+  static void removeDropTarget(bool Function(List<String> paths) f) => _dropTargets.remove(f);
+
+  static void _dropped(List<String> paths) {
+    if (paths.isEmpty) return;
+    for (final f in _dropTargets.reversed.toList()) {
+      if (f(paths)) return;
+    }
+    onDropNowhere?.call();
+  }
+
   static File? _file;
 
   static Future<void> load(String dataDir) async {
@@ -46,9 +69,18 @@ class Desktop {
       // файла ещё нет — всё включено
     }
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'open') {
-        final chat = '${(call.arguments as Map?)?['chat'] ?? ''}';
-        onOpen?.call(chat);
+      switch (call.method) {
+        case 'open':
+          final chat = '${(call.arguments as Map?)?['chat'] ?? ''}';
+          onOpen?.call(chat);
+        case 'dragEnter':
+          dragging.value = true;
+        case 'dragLeave':
+          dragging.value = false;
+        case 'drop':
+          dragging.value = false;
+          final list = (call.arguments as Map?)?['paths'] as List? ?? const [];
+          _dropped([for (final p in list) if ('$p'.isNotEmpty) '$p']);
       }
       return null;
     });

@@ -70,6 +70,8 @@ class _HomeScreenState extends State<HomeScreen> with EngineEvents {
       if (chat.isEmpty || chat == openChat || !mounted) return;
       navKey.currentState?.push(MaterialPageRoute(builder: (_) => ChatScreen(login: chat, name: chat)));
     };
+    // Компьютер: файлы бросили в окно, а чата на экране нет.
+    Desktop.onDropNowhere = () => toast('Откройте чат или Избранное и перетащите файлы туда.');
     listen('state', (v) => AppState.I.set(v));
     // Своё фото сменили здесь или на другом своём устройстве.
     listen('avatar', (v) {

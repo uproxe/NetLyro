@@ -5,7 +5,8 @@ import UserNotifications
 
 /// NetLyro на macOS: значок в строке меню, «закрыть окно — NetLyro остаётся на связи» (сообщения и звонки
 /// приходят, окно открывается значком в строке меню или в Dock), уведомления о сообщениях и звонках,
-/// открытие при входе в систему. Канал с приложением — netlyro/desktop (lib/core/desktop.dart).
+/// открытие при входе в систему, перетаскивание файлов в окно. Канал с приложением — netlyro/desktop
+/// (lib/core/desktop.dart).
 final class NetLyroDesktop: NSObject, UNUserNotificationCenterDelegate {
   static let shared = NetLyroDesktop()
 
@@ -25,7 +26,7 @@ final class NetLyroDesktop: NSObject, UNUserNotificationCenterDelegate {
         == OSType(keyAELaunchedAsLogInItem)
   }
 
-  func attach(window: NSWindow, messenger: FlutterBinaryMessenger) {
+  func attach(window: NSWindow, view: NSView, messenger: FlutterBinaryMessenger) {
     self.window = window
     UNUserNotificationCenter.current().delegate = self
     let channel = FlutterMethodChannel(name: "netlyro/desktop", binaryMessenger: messenger)
@@ -33,6 +34,13 @@ final class NetLyroDesktop: NSObject, UNUserNotificationCenterDelegate {
       self?.handle(call, result: result)
     }
     self.channel = channel
+    // Прозрачный слой поверх окна принимает перетаскиваемые файлы; щелчки и прокрутка проходят сквозь него.
+    let drop = FileDropView(frame: view.bounds)
+    drop.autoresizingMask = [.width, .height]
+    drop.onEnter = { [weak self] in self?.channel?.invokeMethod("dragEnter", arguments: nil) }
+    drop.onLeave = { [weak self] in self?.channel?.invokeMethod("dragLeave", arguments: nil) }
+    drop.onDrop = { [weak self] paths in self?.channel?.invokeMethod("drop", arguments: ["paths": paths]) }
+    view.addSubview(drop)
   }
 
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -164,6 +172,62 @@ final class NetLyroDesktop: NSObject, UNUserNotificationCenterDelegate {
   }
 }
 
+/// Приём файлов, перетащенных в окно (из Finder и других программ): пути уходят в приложение — оно отправляет
+/// их в открытый чат.
+final class FileDropView: NSView {
+  var onEnter: (() -> Void)?
+  var onLeave: (() -> Void)?
+  var onDrop: (([String]) -> Void)?
+  private var accepting = false
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    registerForDraggedTypes([.fileURL])
+  }
+
+  required init?(coder: NSCoder) {
+    super.init(coder: coder)
+    registerForDraggedTypes([.fileURL])
+  }
+
+  // Мышь и клавиатура — окну Flutter под этим слоем.
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  private func paths(_ info: NSDraggingInfo) -> [String] {
+    let urls = info.draggingPasteboard.readObjects(
+      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    return urls.map { $0.path }
+  }
+
+  override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    accepting = !paths(sender).isEmpty
+    if accepting { onEnter?() }
+    return accepting ? .copy : []
+  }
+
+  override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    accepting ? .copy : []
+  }
+
+  override func draggingExited(_ sender: NSDraggingInfo?) {
+    if accepting { onLeave?() }
+    accepting = false
+  }
+
+  override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { accepting }
+
+  override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    let list = paths(sender)
+    accepting = false
+    if list.isEmpty {
+      onLeave?()
+      return false
+    }
+    onDrop?(list)
+    return true
+  }
+}
+
 class MainFlutterWindow: NSWindow {
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -172,7 +236,8 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
-    NetLyroDesktop.shared.attach(window: self, messenger: flutterViewController.engine.binaryMessenger)
+    NetLyroDesktop.shared.attach(
+      window: self, view: flutterViewController.view, messenger: flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
   }

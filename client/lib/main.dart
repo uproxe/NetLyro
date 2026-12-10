@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -23,6 +24,9 @@ import 'ui/onboarding.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // macOS: окно выбора файла проверяет разрешения песочницы, а NetLyro работает без песочницы — без этого
+  // скрепка молча не открывала окно (разрешение на выбранные файлы теперь есть и в подписи).
+  if (Platform.isMacOS) unawaited(FilePicker.skipEntitlementsChecks().catchError((_) {}));
   runApp(const NetLyroApp());
 }
 
