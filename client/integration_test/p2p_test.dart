@@ -19,6 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:netlyro/core/bridge.dart';
+import 'package:netlyro/core/platform.dart';
 import 'package:netlyro/core/rtc.dart';
 
 const server = String.fromEnvironment('SERVER');
@@ -93,6 +94,10 @@ void main() {
     }
 
     final dir = await Directory.systemTemp.createTemp('netlyro-e2e-');
+    // Android: принятые файлы — туда же, куда в приложении: «Загрузки/NetLyro» (с 1.7.1), их открывают
+    // другие приложения. Остальные системы — во временную папку.
+    final downloads = Platform.isAndroid ? await defaultDownloadDir() : '${dir.path}/dl';
+    step('папка для принятых файлов: $downloads');
     final e = Engine.I;
     e.rtc = RtcHost(e);
     RtcHost.trace = step;
@@ -103,7 +108,7 @@ void main() {
     step('запуск движка');
     e.start({
       'data_dir': '${dir.path}/data',
-      'download_dir': '${dir.path}/dl',
+      'download_dir': downloads,
       'device_name': 'приложение в CI',
       'platform': Platform.operatingSystem,
       'key': {'type': 'passphrase', 'value': 'пароль базы для испытания'},
@@ -148,6 +153,13 @@ void main() {
     step('файл принят за $secs с');
     final path = '${done['file']['path']}';
     expect(await sha256(path), expectSha, reason: 'SHA-256 принятого файла');
+    if (Platform.isAndroid) {
+      expect(downloads, endsWith('/Download/NetLyro'), reason: 'Android 11+: общая папка «Загрузки»');
+      expect(path, startsWith('$downloads/'), reason: 'файл в «Загрузках»');
+      final uri = await const MethodChannel('netlyro/platform').invokeMethod<String>('fileUri', {'path': path});
+      expect(uri, startsWith('content://'), reason: 'адрес файла для других приложений');
+      step('Android: файл в «Загрузках» ($path), другим приложениям — $uri');
+    }
 
     // Файл от приложения: канал файла открывает само приложение, когда соединение уже есть. В 1.4.0 libwebrtc
     // успевал открыть такой канал раньше, чем flutter_webrtc подписывался на его события, — файлы с телефона и

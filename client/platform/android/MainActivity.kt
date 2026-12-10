@@ -1,4 +1,4 @@
-// NetLyro для Android: ключ базы в Android Keystore, открытие принятых файлов, фоновая служба,
+// NetLyro для Android: ключ базы в Android Keystore, папка и открытие принятых файлов, фоновая служба,
 // звонки (уведомление на весь экран, экран поверх блокировки), разрешения. Сервисы Google не используются.
 //
 // Движок Flutter живёт дольше экрана: его создаёт и держит FlutterHost (кэш движков), поэтому служба
@@ -28,6 +28,7 @@ import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -157,6 +158,18 @@ object Platform {
     private fun fullScreenOk(ctx: Context): Boolean =
         Build.VERSION.SDK_INT < 34 || ctx.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
 
+    // Принятый файл — другому приложению: content://…, без доступа к самой папке.
+    private fun fileUri(ctx: Context, path: String): Uri =
+        FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", File(path))
+
+    @Suppress("DEPRECATION")
+    private fun sharedDownloads(): String? =
+        if (Build.VERSION.SDK_INT >= 30) {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
+        } else {
+            null
+        }
+
     private fun batteryOk(ctx: Context): Boolean =
         ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
 
@@ -164,10 +177,16 @@ object Platform {
         try {
             when (call.method) {
                 "dbKey" -> result.success(DbKey.get(ctx))
+                // Общая папка «Загрузки»: с Android 11 приложение пишет туда свои файлы без разрешений, и их
+                // открывают другие приложения и видят файловые менеджеры. На Android 10 и старше — null:
+                // принятые файлы остаются в папке приложения (там она видна в файловых менеджерах).
+                "downloadsDir" -> result.success(sharedDownloads())
+                // Адрес принятого файла для других приложений (проверка в сквозном испытании).
+                "fileUri" -> result.success(fileUri(ctx, call.argument<String>("path") ?: "").toString())
                 "openFile" -> {
                     val path = call.argument<String>("path") ?: ""
                     val mime = call.argument<String>("mime") ?: "*/*"
-                    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", File(path))
+                    val uri = fileUri(ctx, path)
                     val view = Intent(Intent.ACTION_VIEW)
                         .setDataAndType(uri, mime)
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)

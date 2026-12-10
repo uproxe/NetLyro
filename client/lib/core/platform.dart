@@ -62,11 +62,7 @@ Future<String> dataDir() async {
 /// Каталог для принятых файлов по умолчанию.
 Future<String> defaultDownloadDir() async {
   Directory? base;
-  if (Platform.isAndroid) {
-    base = await getExternalStorageDirectory();
-    base ??= await getApplicationDocumentsDirectory();
-    return '${base.path}/Download';
-  }
+  if (Platform.isAndroid) return await _androidSharedDownloads() ?? await androidAppDownloadDir();
   if (Platform.isIOS) {
     // папка приложения в «Файлах» (UIFileSharingEnabled): «На iPhone» → NetLyro
     return (await getApplicationDocumentsDirectory()).path;
@@ -74,6 +70,32 @@ Future<String> defaultDownloadDir() async {
   base = await getDownloadsDirectory();
   base ??= await getApplicationDocumentsDirectory();
   return '${base.path}${Platform.pathSeparator}NetLyro';
+}
+
+/// Android: папка приложения для принятых файлов (так было до 1.7.1). С Android 11 её не видно ни файловым
+/// менеджерам, ни другим приложениям — остаётся запасной (Android 10 и старше, или общая папка недоступна).
+Future<String> androidAppDownloadDir() async {
+  final base = await getExternalStorageDirectory() ?? await getApplicationDocumentsDirectory();
+  return '${base.path}/Download';
+}
+
+/// Android 11+: «Загрузки/NetLyro» в общей памяти — файлы открываются другими приложениями и видны в
+/// файловых менеджерах. Приложение пишет туда свои файлы без разрешений. Null — недоступна (Android 10 и
+/// старше, или запись не удалась).
+Future<String?> _androidSharedDownloads() async {
+  try {
+    final d = await _channel.invokeMethod<String>('downloadsDir');
+    if (d == null || d.isEmpty) return null;
+    final dir = Directory('$d/NetLyro');
+    dir.createSync(recursive: true);
+    // своё имя на каждую проверку: файл прошлой установки этому приложению не принадлежит
+    final probe = File('${dir.path}/.netlyro-probe-$pid-${DateTime.now().microsecondsSinceEpoch}');
+    probe.writeAsStringSync('');
+    probe.deleteSync();
+    return dir.path;
+  } catch (_) {
+    return null;
+  }
 }
 
 String deviceName() {

@@ -12,7 +12,7 @@ use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::files::{CHUNK_SIZE, ChunkCipher, FileHasher, FileOffer, MAX_FILE_SIZE, TAG_SIZE, sanitize_name};
-use crate::transfer::{ChunkSource, FileStamp, unique_target};
+use crate::transfer::{ChunkSource, FileStamp, rename_unique};
 use crate::util::{b64, b64_decode_array};
 use crate::{Error, Result};
 
@@ -137,7 +137,6 @@ impl ChunkSource for SealedReader {
 pub fn export(dir: &Path, offer: &FileOffer, to: &Path) -> Result<PathBuf> {
     let mut r = SealedReader::open(dir, offer, 0)?;
     std::fs::create_dir_all(to)?;
-    let target = unique_target(to, &sanitize_name(&offer.name));
     let tmp = to.join(format!(".{}.netlyro.export", offer.id));
     let result = (|| -> Result<()> {
         let mut out = BufWriter::new(File::create(&tmp)?);
@@ -154,10 +153,9 @@ pub fn export(dir: &Path, offer: &FileOffer, to: &Path) -> Result<PathBuf> {
         Ok(())
     })();
     match result {
-        Ok(()) => {
-            std::fs::rename(&tmp, &target)?;
-            Ok(target)
-        }
+        Ok(()) => rename_unique(&tmp, to, &sanitize_name(&offer.name)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        }),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)
