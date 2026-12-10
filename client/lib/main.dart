@@ -116,6 +116,17 @@ class _StartGateState extends State<StartGate> {
 
   String get _soundOk => '$data${Platform.pathSeparator}sound-warning-off';
 
+  /// Android: до 1.7.1 принятые файлы ложились в папку приложения, которую с Android 11 не видно другим
+  /// приложениям. Если папка не менялась — теперь «Загрузки/NetLyro». Уже принятые файлы остаются на месте.
+  Future<void> _androidDownloadsMoved() async {
+    try {
+      final old = await androidAppDownloadDir();
+      if (downloads == old) return;
+      final s = await Engine.I.reqMap('settings.get');
+      if ('${s['download_dir'] ?? ''}' == old) await Engine.I.reqMap('settings.set', {'download_dir': downloads});
+    } catch (_) {}
+  }
+
   Future<void> _start(Map<String, dynamic> key) async {
     try {
       Engine.I.start({
@@ -128,6 +139,7 @@ class _StartGateState extends State<StartGate> {
       });
       Calls.I.attach();
       Avatars.I.attach();
+      if (Platform.isAndroid) await _androidDownloadsMoved();
       final st = await Engine.I.reqMap('state');
       setState(() => phase = st['account'] == null ? _Phase.onboarding : _Phase.home);
     } on EngineError catch (e) {

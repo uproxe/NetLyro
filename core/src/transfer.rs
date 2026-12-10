@@ -222,7 +222,8 @@ impl IncomingFile {
             left -= n as u64;
         }
         file.seek(SeekFrom::Start(keep))?;
-        let target = unique_target(dir, &sanitize_name(&offer.name));
+        // Свободное имя выбирается при переименовании (finish), здесь — только желаемое.
+        let target = dir.join(sanitize_name(&offer.name));
         Ok(Self { offer: offer.clone(), cipher, part, target, file, hasher, next, sealed: false })
     }
 
@@ -274,12 +275,17 @@ impl IncomingFile {
             let _ = std::fs::remove_file(&self.part);
             return Err(Error::Decrypt("контрольная сумма файла не совпала — файл удалён".into()));
         }
-        if self.sealed && self.target.exists() {
-            // Копия уже была (приняли заново) — заменить.
-            std::fs::remove_file(&self.target)?;
+        if self.sealed {
+            if self.target.exists() {
+                // Копия уже была (приняли заново) — заменить.
+                std::fs::remove_file(&self.target)?;
+            }
+            std::fs::rename(&self.part, &self.target)?;
+            return Ok(self.target);
         }
-        std::fs::rename(&self.part, &self.target)?;
-        Ok(self.target)
+        let dir = self.target.parent().unwrap_or(Path::new("."));
+        let name = self.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        rename_unique(&self.part, dir, &name)
     }
 
     /// Отказ или отмена: удалить `.part`.
@@ -290,20 +296,36 @@ impl IncomingFile {
     }
 }
 
-/// Имя без совпадения с существующим файлом: «отчёт.pdf», «отчёт (2).pdf»…
-pub(crate) fn unique_target(dir: &Path, name: &str) -> PathBuf {
-    let p = dir.join(name);
-    if !p.exists() {
-        return p;
+/// `name` под номером: 1 — как есть, 2 — «отчёт (2).pdf» и дальше.
+fn numbered(name: &str, i: u32) -> String {
+    if i < 2 {
+        return name.to_owned();
     }
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
-        _ => (name.to_owned(), String::new()),
-    };
-    for i in 2.. {
-        let p = dir.join(format!("{stem} ({i}){ext}"));
-        if !p.exists() {
-            return p;
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({i}).{ext}"),
+        _ => format!("{name} ({i})"),
+    }
+}
+
+/// Переименовать готовый файл `from` в папке `dir` под первым свободным именем «отчёт.pdf», «отчёт (2).pdf»…
+/// Имя выбирается сейчас, а не в начале приёма: два одноимённых файла, принятые одновременно, не затирают
+/// друг друга. Не вышло под этим именем — пробуется следующее: на Android 11+ в общей папке «Загрузки» файл
+/// другого приложения (или прошлой установки NetLyro) не виден, а занять его имя нельзя.
+pub(crate) fn rename_unique(from: &Path, dir: &Path, name: &str) -> Result<PathBuf> {
+    let mut failures = 0;
+    for i in 1.. {
+        let target = dir.join(numbered(name, i));
+        if target.exists() {
+            continue;
+        }
+        match std::fs::rename(from, &target) {
+            Ok(()) => return Ok(target),
+            Err(e) => {
+                failures += 1;
+                if failures >= 20 || !from.exists() {
+                    return Err(e.into());
+                }
+            }
         }
     }
     unreachable!()

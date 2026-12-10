@@ -137,6 +137,33 @@ fn передача_с_обрывом_и_продолжением() {
 }
 
 #[test]
+fn одноимённые_файлы_одновременно_не_затирают_друг_друга() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = make_file(tmp.path(), "конфиг.netloom", CHUNK_SIZE + 10);
+    let other = tmp.path().join("b");
+    std::fs::create_dir_all(&other).unwrap();
+    let b = make_file(&other, "конфиг.netloom", 100);
+    let oa = OutgoingFile::prepare(&a, "x").unwrap();
+    let ob = OutgoingFile::prepare(&b, "x").unwrap();
+    let dl = tmp.path().join("dl");
+    // Оба начали приниматься, пока имя ещё свободно.
+    let mut ia = IncomingFile::open(&dl, &oa.offer).unwrap();
+    let mut ib = IncomingFile::open(&dl, &ob.offer).unwrap();
+    for (inc, out) in [(&mut ia, &oa), (&mut ib, &ob)] {
+        let mut r = out.reader(0).unwrap();
+        while let Some((i, c)) = r.next_chunk().unwrap() {
+            inc.push(i, &c).unwrap();
+        }
+    }
+    let pb = ib.finish().unwrap();
+    let pa = ia.finish().unwrap();
+    assert_eq!(pb.file_name().unwrap(), "конфиг.netloom");
+    assert_eq!(pa.file_name().unwrap(), "конфиг (2).netloom");
+    assert_eq!(std::fs::read(&pa).unwrap(), std::fs::read(&a).unwrap());
+    assert_eq!(std::fs::read(&pb).unwrap(), std::fs::read(&b).unwrap());
+}
+
+#[test]
 fn пропуск_куска_и_порча_part() {
     let tmp = tempfile::tempdir().unwrap();
     let src = make_file(tmp.path(), "a.bin", 3 * CHUNK_SIZE);
