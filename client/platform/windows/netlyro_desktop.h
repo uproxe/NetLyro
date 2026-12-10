@@ -200,6 +200,8 @@ inline void Menu() {
   }
 }
 
+inline void DropRevoke();
+
 // Сообщения окна — раньше Flutter: крестик, значок в трее, просьба второй копии показать окно.
 inline std::optional<LRESULT> Handle(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   State& s = S();
