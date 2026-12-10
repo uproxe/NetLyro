@@ -24,7 +24,7 @@ Future<String?> scanQr(BuildContext context, {required String hint}) async {
 
 /// QR-код с картинки: выбрать файл и распознать.
 Future<String?> readQrFromImage() async {
-  final files = await FilePicker.pickFiles(dialogTitle: 'Картинка с QR-кодом', type: FileType.image);
+  final files = await pickFilesOrToast(title: 'Картинка с QR-кодом', type: FileType.image);
   if (files.isEmpty) return null;
   final p = files.first.path;
   if (p == null) {

@@ -8,6 +8,10 @@
 	<!-- Микрофон для звонков (при подписи с усиленной защитой среды без этого доступа нет). -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!-- Файлы и папки, выбранные пользователем в окне «Открыть» (скрепка, фото профиля, папка для файлов).
+	     Без этого ключа окно выбора файла не открывается. -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
 	<key>com.apple.security.cs.allow-jit</key>
 	<true/>
 </dict>

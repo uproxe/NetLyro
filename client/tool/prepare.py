@@ -162,7 +162,8 @@ def windows():
          '#include "flutter/generated_plugin_registrant.h"\n#include "netlyro_desktop.h"'),
         ("RegisterPlugins(flutter_controller_->engine());",
          "RegisterPlugins(flutter_controller_->engine());\n"
-         "  netlyro_desktop::Attach(GetHandle(), flutter_controller_->engine()->messenger());"),
+         "  netlyro_desktop::Attach(GetHandle(), flutter_controller_->view()->GetNativeWindow(),\n"
+         "                          flutter_controller_->engine()->messenger());"),
         # Автозапуск вместе с Windows — сразу в трей, без окна.
         ("this->Show();", "if (!netlyro_desktop::StartHidden()) {\n      this->Show();\n    }"),
         # Крестик, значок в трее, просьба второй копии — раньше Flutter.

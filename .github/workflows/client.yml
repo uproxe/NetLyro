@@ -949,7 +949,14 @@ jobs:
           APP=build/macos/Build/Products/Release/NetLyro.app
           cp "$RUNNER_TEMP/libnetlyro_ffi.dylib" "$APP/Contents/Frameworks/"
           codesign --force --deep --sign - "$APP"
+          # Подпись программы — заново, с разрешениями (иначе --force их стирает: без
+          # files.user-selected окно выбора файла не открывается).
+          codesign --force --sign - --entitlements macos/Runner/Release.entitlements "$APP"
           codesign --verify --deep --strict "$APP"
+          codesign -d --entitlements - --xml "$APP" > "$RUNNER_TEMP/ent.xml"
+          grep -q 'com.apple.security.files.user-selected.read-write' "$RUNNER_TEMP/ent.xml" || { echo "нет разрешения на выбранные файлы"; exit 1; }
+          grep -q 'com.apple.security.device.audio-input' "$RUNNER_TEMP/ent.xml" || { echo "нет разрешения на микрофон"; exit 1; }
+          echo "разрешения в подписи: выбранные файлы, микрофон"
           VER=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
           mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/dmg"
           cp -R "$APP" "$RUNNER_TEMP/dmg/"
